@@ -1,6 +1,9 @@
 """Central configuration. Every secret comes from environment variables."""
 import os
+import secrets
 from pathlib import Path
+
+from .pooling import Rules
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -17,20 +20,41 @@ try:
 except ImportError:
     pass
 
+TILE_URL = os.getenv("TILE_URL", "")
+TILE_CREDIT = os.getenv("TILE_CREDIT", "")
+
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'commuteloop.db'}")
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-only-secret-change-me-dev-only-secret")
+if DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL.split("://", 1)[1]
+HOSTED = _bool("RENDER", False)
+JWT_SECRET = os.getenv("JWT_SECRET") or ("" if HOSTED else secrets.token_hex(32))
+if HOSTED and len(JWT_SECRET) < 32:
+    raise ValueError("Configure a strong JWT_SECRET before hosting.")
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "12"))
-OTP_TEST_MODE = _bool("OTP_TEST_MODE", True)
+OTP_TEST_MODE = _bool("OTP_TEST_MODE", not HOSTED)
 OTP_TTL_MINUTES = 5
 OTP_MAX_ATTEMPTS = 5
-DEMO_MODE = _bool("DEMO_MODE", True)
+DEMO_MODE = _bool("DEMO_MODE", not HOSTED)
 ADMIN_PHONE = os.getenv("ADMIN_PHONE", "+919000000000")
 ADMIN_NAME = os.getenv("ADMIN_NAME", "CommuteLoop Admin")
-MAPS_PROVIDER = os.getenv("MAPS_PROVIDER", "google").lower()
-GOOGLE_MAPS_BROWSER_KEY = os.getenv("GOOGLE_MAPS_BROWSER_KEY") or os.getenv("GOOGLE_MAPS_API_KEY", "")
-GOOGLE_ROUTES_API_KEY = os.getenv("GOOGLE_ROUTES_API_KEY", "")
-HAS_PLACES_KEY = bool(GOOGLE_MAPS_BROWSER_KEY) and MAPS_PROVIDER == "google"
-HAS_ROUTES_KEY = bool(GOOGLE_ROUTES_API_KEY) and MAPS_PROVIDER == "google"
-HAS_MAPS_KEY = HAS_PLACES_KEY or HAS_ROUTES_KEY
+# Routing is independent of the Leaflet tile service.
+ROUTING_PROVIDER = os.getenv("ROUTING_PROVIDER", "osrm").lower()
+ROUTING_URL = os.getenv("ROUTING_URL", "" if HOSTED else "http://127.0.0.1:5005").rstrip("/")
+ROUTING_TIMEOUT_S = float(os.getenv("ROUTING_TIMEOUT_S", "6"))
+MAX_ROAD_SNAP_M = int(os.getenv("MAX_ROAD_SNAP_M", "150"))
+PILOT_FALLBACK_RADIUS_M = int(os.getenv("PILOT_FALLBACK_RADIUS_M", "300"))
+if not (0 < PILOT_FALLBACK_RADIUS_M <= 500 and 0 < MAX_ROAD_SNAP_M <= 300 and 0 < ROUTING_TIMEOUT_S <= 15):
+    raise ValueError("Check pilot radius (1–500 m), road snap (1–300 m) and timeout (up to 15 s).")
 DOCUMENT_STORAGE_DIR = Path(os.getenv("DOCUMENT_STORAGE_DIR", str(BASE_DIR / "private_documents")))
 FRONTEND_DIR = Path(os.getenv("FRONTEND_DIR", str(BASE_DIR.parent / "frontend")))
+
+# Match limits are independent of the simulated technology demo.
+MATCHING_DEMO = _bool("MATCHING_DEMO", False)
+MATCH_PRIVATE_OSRM_HOST = os.getenv("MATCH_PRIVATE_OSRM_HOST", "").lower()
+MATCH_RULES = Rules(
+    weights=tuple(float(x) for x in os.getenv("MATCH_WEIGHTS", ".30,.30,.20,.10,.10").split(",")),
+    wait=int(os.getenv("MATCH_WAIT_MIN", "12"))*60, spread=int(os.getenv("MATCH_SPREAD_MIN", "25"))*60,
+    extra=int(os.getenv("MATCH_DETOUR_MIN", "15"))*60, extra_m=int(os.getenv("MATCH_DETOUR_M", "4000")),
+    proximity=int(os.getenv("MATCH_PROXIMITY_M", "8000")), tolerance=int(os.getenv("MATCH_OVERLAP_M", "35")),
+    dwell=int(os.getenv("MATCH_STOP_S", "30")), min_saving=float(os.getenv("MATCH_MIN_SAVING", ".05")),
+    pool=int(os.getenv("MATCH_POOL", "8")), size=int(os.getenv("MATCH_GROUP_SIZE", "3")))

@@ -1,5 +1,4 @@
-"""Match review flow: admin approves a proposed group, then riders and the driver each accept.
-(The scoring engine that PRODUCES proposals arrives in the next phase; this is the lifecycle around it.)"""
+"""Review flow for simulated proposals and driver-selected road groups."""
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..pilot import pilot_group, POOL_VERSION
+from ..reservations import lock_writes, release, shared_dto, verify_hold
 from ..models import (AssignmentStatus, DriverAssignment, DriverProfile, FareCalculation, MatchGroup,
                       MatchParticipant, MatchStatus, Role, Route, RouteStop, TripInstance, TripStatus, User, Vehicle)
 from ..security import require_role
@@ -35,7 +36,8 @@ def _group_dto(db: Session, g: MatchGroup, viewer_id: str | None = None) -> dict
         "direction": g.direction.value, "is_demo": g.is_demo, "score": g.score, "score_components": g.score_components,
         "explanation": g.explanation, "capacity_used": g.capacity_used,
         "capacity": veh.permitted_passenger_capacity if veh else None,
-        "driver": {"name": drv.user.full_name, "phone": drv.user.phone} if drv else None,
+        "driver": {"name": drv.user.full_name, "phone": drv.user.phone
+                   if viewer_id is None or g.status == MatchStatus.confirmed else None} if drv else None,
         "vehicle": {"category": veh.category.value, "model": veh.model, "registration": veh.registration_number}
         if veh else None,
         "driver_response": assignment.status.value if assignment else None,
@@ -53,7 +55,9 @@ def _group_dto(db: Session, g: MatchGroup, viewer_id: str | None = None) -> dict
                           "distance_km": fares[p.commuter_id].passenger_distance_km if p.commuter_id in fares else None,
                           "fare_is_simulated": fares[p.commuter_id].is_simulated if p.commuter_id in fares else None}
                          for p in parts],
-        "you": viewer_id,
+        "you": viewer_id, "shared": shared_dto(db, g),
+        "my_trip": db.scalar(select(TripInstance.id).where(TripInstance.match_group_id == g.id,
+                            TripInstance.commuter_id == viewer_id)) if viewer_id else None,
     }
 
 
@@ -70,7 +74,7 @@ class Decision(BaseModel):
 def my_proposals(user: User = Depends(require_role(Role.commuter)), db: Session = Depends(get_db)):
     gids = db.scalars(select(MatchParticipant.match_group_id).where(MatchParticipant.commuter_id == user.id)).all()
     out = []
-    for g in db.scalars(select(MatchGroup).where(MatchGroup.id.in_(gids),
+    for g in db.scalars(select(MatchGroup).where(pilot_group(), MatchGroup.id.in_(gids),
                                                   MatchGroup.status.in_((MatchStatus.approved, MatchStatus.confirmed)))):
         out.append(_group_dto(db, g, user.id))
     return out
@@ -79,14 +83,21 @@ def my_proposals(user: User = Depends(require_role(Role.commuter)), db: Session 
 @router.post("/commuter/proposals/{group_id}/respond")
 def respond(group_id: str, body: Respond, user: User = Depends(require_role(Role.commuter)),
             db: Session = Depends(get_db)):
-    g = db.get(MatchGroup, group_id)
+    lock_writes(db)
+    g = db.scalar(select(MatchGroup).where(pilot_group(), MatchGroup.id == group_id))
     part = db.scalar(select(MatchParticipant).where(MatchParticipant.match_group_id == group_id,
                                                     MatchParticipant.commuter_id == user.id))
     if not g or not part or g.status != MatchStatus.approved:
         raise HTTPException(404, "This proposal is not open for a response.")
+    if part.response != "pending" and g.engine_version == POOL_VERSION:
+        raise HTTPException(409, "You already answered this proposal.")
     if body.accept:
+        verify_hold(db, g)
         part.response = "accepted"
         try_confirm(db, g)
+    elif g.engine_version == POOL_VERSION:
+        release(db, g, "A rider declined. Your trip is back in matching.")
+        part.response = "rejected"
     else:
         part.response = "rejected"
         trip = db.scalar(select(TripInstance).where(TripInstance.match_group_id == g.id,
@@ -101,13 +112,14 @@ def respond(group_id: str, body: Respond, user: User = Depends(require_role(Role
 
 @router.get("/admin/matches")
 def all_matches(_: User = Depends(require_role(Role.admin)), db: Session = Depends(get_db)):
-    return [_group_dto(db, g) for g in db.scalars(select(MatchGroup).order_by(MatchGroup.created_at.desc()).limit(100))]
+    return [_group_dto(db, g) for g in db.scalars(select(MatchGroup).where(pilot_group()).order_by(MatchGroup.created_at.desc()).limit(100))]
 
 
 @router.post("/admin/matches/{group_id}/decision")
 def decide(group_id: str, body: Decision, admin: User = Depends(require_role(Role.admin)),
            db: Session = Depends(get_db)):
-    g = db.get(MatchGroup, group_id)
+    lock_writes(db)
+    g = db.scalar(select(MatchGroup).where(pilot_group(), MatchGroup.id == group_id))
     if not g:
         raise HTTPException(404, "Match not found.")
     if g.status != MatchStatus.proposed:
@@ -115,19 +127,23 @@ def decide(group_id: str, body: Decision, admin: User = Depends(require_role(Rol
     assignment = db.scalar(select(DriverAssignment).where(DriverAssignment.match_group_id == g.id))
     if body.decision == "approve":
         drv = db.get(DriverProfile, g.driver_id) if g.driver_id else None
-        if not drv or drv.verification_status.value != "approved":
+        if not drv or drv.city != "Noida" or drv.verification_status.value != "approved":
             raise HTTPException(409, "The driver on this match is not approved.")
+        verify_hold(db, g)
         g.status = MatchStatus.approved
         for p in db.scalars(select(MatchParticipant).where(MatchParticipant.match_group_id == g.id)):
             notify(db, p.commuter_id, "A ride is proposed for you", "Open Find a Match to review the pickup order "
-                   "and fare, then accept or decline.", "match")
-        if assignment:
+                   "and times, then accept or decline.", "match")
+        if assignment and assignment.status == AssignmentStatus.offered:
             notify(db, drv.user_id, "New ride request", "Review the pickup sequence under Ride Requests.", "match")
     else:
+        if g.engine_version == POOL_VERSION:
+            release(db, g, "Your proposal was declined. We will keep looking.")
         g.status = MatchStatus.rejected
         if assignment:
             assignment.status = AssignmentStatus.cancelled
-        release_group_trips(db, g, "This proposal was not approved. We will keep looking for a match.")
+        if g.engine_version != POOL_VERSION:
+            release_group_trips(db, g, "This proposal was not approved. We will keep looking for a match.")
     audit(db, admin.id, f"match_{body.decision}", "match_group", g.id, {"note": body.note})
     db.commit()
     return _group_dto(db, g)

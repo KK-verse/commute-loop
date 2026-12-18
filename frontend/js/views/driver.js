@@ -1,3 +1,5 @@
+import { groupFinder, mountFinder } from "./groups.js";
+import { sharedRide, stages, mountRideMaps } from "../shared-ride.js";
 import { api } from "../api.js";
 import { $, $$, DAYS, dayList, fmtDate, fmtTime, html, schematicMap, simBadge, toast } from "../ui.js";
 
@@ -18,14 +20,14 @@ const vbadge = (s) => html`<span class="badge ${VSTATUS[s][1]}">${VSTATUS[s][0]}
 const gate = (d) => d.verification_status === "approved" ? "" : html`<div class="notice ${d.verification_status === "pending" ? "" : "red"}" style="margin-bottom:18px"><div><strong>${d.verification_status === "pending" ? "Your documents are in review." : d.verification_status === "rejected" ? "Your application needs changes." : "Your account is suspended."}</strong>
   <div>${d.verification_note || "You'll receive ride requests once an admin approves your licence, vehicle papers and insurance."}</div>${d.verification_status !== "suspended" ? html`<a class="link" href="/driver/documents" data-link>Upload or check documents</a>` : ""}</div></div>`;
 
-const assignCard = (a, actions) => html`<div class="card stack" data-a="${a.id}"><div class="row spread wrap"><div><h3>${a.date ? fmtDate(a.date, { weekday: "long", day: "numeric", month: "long" }) : "Date to be set"}</h3><div class="muted">${a.direction === "morning" ? "Morning to the office" : "Evening home"}, ${a.passenger_count} passenger${a.passenger_count === 1 ? "" : "s"}${a.expected_duration_min ? `, about ${a.expected_duration_min} min${a.route_is_simulated ? " (simulated)" : ""}` : ""}</div></div><div class="row">${a.is_demo ? simBadge() : ""}<span class="badge ${a.status === "accepted" ? "green" : "orange"}">${a.status === "accepted" ? "Accepted" : "Waiting for you"}</span></div></div>
+const assignCard = (a, actions) => html`<div class="card stack" data-a="${a.id}"><div class="row spread wrap"><div><h3>${a.date ? fmtDate(a.date, { weekday: "long", day: "numeric", month: "long" }) : "Date to be set"}</h3><div class="muted">${a.direction === "morning" ? "Morning to the office" : "Evening home"}, ${a.passenger_count} passenger${a.passenger_count === 1 ? "" : "s"}${a.expected_duration_min ? `, about ${a.expected_duration_min} min${a.route_is_simulated ? " (simulated)" : ""}` : ""}</div></div><div class="row">${a.shared ? html`<span class="badge">${stages[a.shared.status]}</span>` : a.is_demo ? simBadge() : ""}<span class="badge ${a.status === "accepted" ? "green" : "orange"}">${a.status === "accepted" ? "Accepted" : "Waiting for you"}</span></div></div>
   <ol class="route">${a.passengers.map((p) => html`<li><span class="dot ${p.order === 1 ? "start" : ""}"></span><div><div class="t">${p.name}</div></div><div class="t">${fmtTime(p.pickup_time)}</div></li>`)}</ol>${actions ? html`<div class="row wrap"><button class="btn" data-r="accept">Accept</button><button class="btn danger" data-r="reject">Decline</button></div>` : ""}</div>`;
 
 const respondMount = (host, rerender) => $$("[data-r]", host).forEach((b) => b.addEventListener("click", async () => {
   try { await api(`/driver/assignments/${b.closest("[data-a]").dataset.a}/${b.dataset.r}`, { method: "POST" }); toast(b.dataset.r === "accept" ? "Accepted." : "Declined."); rerender(); } catch (e) { toast(e.message, true); }
 }));
 
-async function dashboard(me) {
+async function dashboard(me, config) {
   const d = await api("/driver/dashboard");
   const all = [...d.today, ...d.upcoming];
   const stats = html`<div class="stats"><div class="stat"><div class="v">${d.seats_available ?? "–"}</div><div class="l">Passenger seats (legal capacity)</div></div>
@@ -33,11 +35,12 @@ async function dashboard(me) {
     <div class="stat"><div class="v">${d.today.reduce((n, a) => n + a.passenger_count, 0)}</div><div class="l">Passengers today</div></div>
     <div class="stat"><div class="v">${d.today[0]?.expected_duration_min ? d.today[0].expected_duration_min + " min" : "–"}</div><div class="l">Expected duration, first trip</div></div></div>`;
   return { title: "Dashboard", html: html`${head(`Hello, ${me.full_name.split(" ")[0]}`, "Your assignments and availability at a glance.")}${gate(d)}
+    ${d.can_receive_assignments ? groupFinder(d,config) : ""}
     <div class="stack">${stats}
     ${d.offers.length ? html`<div class="notice green"><span>You have ${d.offers.length} ride request${d.offers.length > 1 ? "s" : ""} waiting.</span><a class="link" href="/driver/requests" data-link>Review</a></div>` : ""}
     <div class="card"><div class="row spread" style="margin-bottom:12px"><h3>Today's trips</h3>${vbadge(d.verification_status)}</div>${d.today.length ? html`<div class="stack">${d.today.map((a) => assignCard(a))}</div>` : html`<p class="muted">No trips today.</p>`}</div>
     <div class="card"><h3 style="margin-bottom:12px">Upcoming assignments</h3>${d.upcoming.length ? html`<div class="stack">${d.upcoming.map((a) => assignCard(a))}</div>` : html`<p class="muted">${d.can_receive_assignments ? "Nothing assigned yet. We'll tell you when a recurring commute is proposed." : "Assignments start after approval."}</p>`}</div>
-    <details class="small muted"><summary style="cursor:pointer">Where these numbers come from</summary><p style="margin-top:8px">Seats: ${d.data_sources.seats}. Trips: ${d.data_sources.assignments}.</p></details></div>` };
+    <details class="small muted"><summary style="cursor:pointer">Where these numbers come from</summary><p style="margin-top:8px">Seats: ${d.data_sources.seats}. Trips: ${d.data_sources.assignments}.</p></details></div>`, mount: host => mountFinder(host,config) };
 }
 
 async function availability() {
@@ -57,12 +60,17 @@ async function trips() {
   return { title: "Assigned Trips", html: html`${head("Assigned Trips", "Trips you've accepted.")}${gate(d)}${all.length ? html`<div class="stack">${all.map((a) => assignCard(a))}</div>` : html`<div class="card empty"><h3>No assigned trips yet</h3><p>Accepted rides show up here with the pickup order.</p></div>`}` };
 }
 
-async function route() {
+async function route(me,config) {
   const r = await api("/driver/route/next");
+  if (r?.assignment?.shared) {
+    const o = r.assignment.shared;
+    return {title:"Shared route",html:html`${head("Shared route")}<div class="card">${sharedRide(o)}</div>`,
+            mount: host => mountRideMaps(host,[o],config.tiles)};
+  }
   if (!r) return { title: "Route and Navigation", html: html`${head("Route and Navigation", "Your next pickup order and destination.")}<div class="card empty"><h3>No route to show</h3><p>Once you have a ride request or an accepted trip, its pickup order and map appear here.</p></div>` };
   return { title: "Route and Navigation", html: html`${head("Route and Navigation", "Pickups in order, ending at the office.")}
-    ${r.is_simulated ? html`<div class="notice" style="margin-bottom:16px"><span>${simBadge()} This route is a simulated sequence. Turn-by-turn navigation needs a maps key and arrives in a later phase.</span></div>` : ""}
-    <div class="cols"><div class="card"><ol class="route">${r.stops.map((s) => html`<li><span class="dot ${s.type === "dropoff" ? "office" : s.sequence === 0 ? "start" : ""}"></span><div><div class="t">${s.type === "dropoff" ? "Drop-off" : `Pickup ${s.sequence + 1}`}: ${s.label}</div></div><div class="t">${fmtTime(s.eta)}</div></li>`)}</ol></div>${schematicMap(r.stops, { height: 300, caption: r.is_simulated ? "Simulated, not a road route" : "Route" })}</div>` };
+    ${r.is_simulated ? html`<div class="notice" style="margin-bottom:16px"><span>${simBadge()} This demonstration shows a simulated stop order. Turn-by-turn navigation is unavailable.</span></div>` : ""}
+    <div class="cols"><div class="card"><ol class="route">${r.stops.map((s) => html`<li><span class="dot ${s.type === "dropoff" ? "office" : s.sequence === 0 ? "start" : ""}"></span><div><div class="t">${s.type === "dropoff" ? "Drop-off" : `Pickup ${s.sequence + 1}`}: ${s.label}</div></div><div class="t">${fmtTime(s.eta)}</div></li>`)}</ol></div>${schematicMap(r.stops, { height: 300, caption: r.is_simulated ? "Simulated stop order" : "Stop order only" })}</div>` };
 }
 
 async function earnings() {

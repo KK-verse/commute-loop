@@ -66,7 +66,7 @@ function mapSvg(scenario, result, view) {
   const driverMarker = driver ? `<g><circle cx="${E(driver.x)}" cy="${E(driver.y)}" r="21" fill="none" stroke="#e8762b" stroke-width="3" stroke-dasharray="4 4"/><text x="${E(driver.x + 14)}" y="${E(driver.y + 28)}" font-size="12" font-weight="700" fill="#7a3a0a" paint-order="stroke" stroke="#fff" stroke-width="4">Driver start</text></g>` : "";
   const failure = result?.failure_test?.candidate;
   const failureNode = failure ? byId[failure.origin] : null;
-  const failureMarker = failureNode ? `<g><circle cx="${E(failureNode.x)}" cy="${E(failureNode.y)}" r="13" fill="#c4372f"/><text x="${E(failureNode.x + 16)}" y="${E(failureNode.y + 5)}" font-size="13" font-weight="700" fill="#8d2620" paint-order="stroke" stroke="#fff" stroke-width="4">Rejected · Whitefield</text></g>` : "";
+  const failureMarker = failureNode ? `<g><circle cx="${E(failureNode.x)}" cy="${E(failureNode.y)}" r="13" fill="#c4372f"/><text x="${E(failureNode.x + 16)}" y="${E(failureNode.y + 5)}" font-size="13" font-weight="700" fill="#8d2620" paint-order="stroke" stroke="#fff" stroke-width="4">Rejected · Sector 150</text></g>` : "";
   return `<div class="demo-map-wrap"><div class="demo-map-cap"><strong>${E(view === "shared" ? "Optimized shared route" : "Individual direct routes")}</strong>${badge("SIMULATED ROAD GRAPH", "orange")}</div>
     <svg class="demo-map" viewBox="0 0 640 410" role="img" aria-label="${E(view === "shared" ? "Simulated optimized shared route with numbered pickups" : "Simulated individual road paths")}">
       <defs><pattern id="demo-grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#e8eee9" stroke-width="1"/></pattern></defs><rect width="640" height="410" fill="url(#demo-grid)"/>
@@ -112,7 +112,7 @@ function fareTable(result) {
 }
 
 function failurePanel(result) {
-  let incompatible = `<p class="muted">Runs an extra DEMO request from Whitefield to a different office at 10:30 AM, with a 10:00 AM arrival deadline. The engine evaluates the request against the selected group's corridor.</p>`;
+  let incompatible = `<p class="muted">Runs an extra DEMO request from Sector 150 to a different office at 10:30 AM, with a 10:00 AM arrival deadline. The engine evaluates the request against the selected group's corridor.</p>`;
   if (result?.failure_test) {
     const test = result.failure_test;
     incompatible = `<div class="notice red"><span><strong>${E(test.candidate.name)} rejected</strong> · ${E(test.candidate.origin_label)} → ${E(test.candidate.destination_label)}, preferred ${E(fmtTime(test.candidate.preferred_departure))}, deadline ${E(fmtTime(test.candidate.arrival_deadline))}.</span></div><ul class="demo-failure-list">${test.failed_constraints.map((f) => `<li><strong>${E(f.constraint)}:</strong> ${E(f.reason)}</li>`).join("")}</ul><p>${E(test.alternative_explanation)}</p>`;

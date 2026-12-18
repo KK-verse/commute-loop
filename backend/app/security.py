@@ -60,12 +60,15 @@ def current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
     if not creds:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in to continue.")
     try:
-        payload = jwt.decode(creds.credentials, config.JWT_SECRET, algorithms=["HS256"])
+        payload = jwt.decode(creds.credentials, config.JWT_SECRET, algorithms=["HS256"], options={"require":["exp","sub","jti"]})
     except jwt.PyJWTError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Your session has expired. Sign in again.")
     session = db.get(AuthSession, payload.get("jti"))
-    if not session or session.revoked:
+    if not session or session.revoked or session.user_id != payload["sub"]:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "You have been signed out. Sign in again.")
+    expires = session.expires_at
+    if (expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)) <= datetime.now(timezone.utc):
+        raise HTTPException(401, "Your session has expired. Sign in again.")
     user = db.get(User, payload["sub"])
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This account is not active.")

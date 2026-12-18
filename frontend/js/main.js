@@ -1,7 +1,8 @@
-import { api, session, setUnauthorizedHandler } from "./api.js";
+import { api, session, setUnauthorizedHandler, updates } from "./api.js";
 import { $, html, icon, logo, toast } from "./ui.js";
 import { landing, mountLanding } from "./views/landing.js";
 import { authView } from "./views/auth.js";
+import { getPilot } from "./noida.js";
 import { onboarding } from "./views/onboarding.js";
 import { commuterRoutes, commuterNav } from "./views/commuter.js";
 import { driverRoutes, driverNav } from "./views/driver.js";
@@ -78,6 +79,47 @@ function match(table, path) {
   return null;
 }
 
+const livePages = new Set(["/driver","/driver/trips","/driver/route","/driver/requests",
+  "/admin","/admin/requests","/admin/matches","/admin/trips","/admin/drivers","/admin/commuters",
+  "/app","/app/match","/app/trips"]);
+function watchPage(initial, generation) {
+  let timer, controller;
+  const blocked = () => document.hidden || document.querySelector('[role="dialog"],.group-finder[inert]');
+  async function check() {
+    clearTimeout(timer);
+    controller?.abort();
+    if (generation !== renderToken || document.hidden) return;
+    if (blocked()) { timer=setTimeout(check,1000); return; }
+    controller = new AbortController();
+    const {signal} = controller;
+    let delay = 250;
+    try {
+      const next = await api("/revision?after="+(initial || ""), {signal});
+      if (signal.aborted || generation !== renderToken || next === initial || blocked()) return;
+      initial = next;
+      const finder = document.querySelector(".group-finder");
+      if (finder && !finder.querySelector(".ride-candidates")) {
+        finder.dispatchEvent(new Event("recheck"));
+      } else if (!finder) render();
+      else toast("Ride details changed. Check your selection again.");
+    } catch { delay = 5000; }
+    finally {
+      if (!signal.aborted && generation === renderToken) timer=setTimeout(check,delay);
+    }
+  }
+  check();
+  window.addEventListener("focus", check);
+  document.addEventListener("visibilitychange", check);
+  updates?.addEventListener("message", check);
+  return () => {
+    clearTimeout(timer);
+    controller?.abort();
+    window.removeEventListener("focus",check);
+    document.removeEventListener("visibilitychange",check);
+    updates?.removeEventListener("message",check);
+  };
+}
+
 let renderToken = 0;
 let disposeLanding = null;
 let disposeRoute = null;
@@ -91,6 +133,17 @@ async function render() {
   const user = session.user;
   window.scrollTo(0, 0);
 
+  if (path === "/map") {
+    document.title = "Noida map · CommuteLoop";
+    const { mountMap } = await import("./views/noida-map.js");
+    try {
+      const pilot = await getPilot(config);
+      if (my === renderToken) disposeRoute = mountMap(app, config.tiles, pilot);
+    } catch (e) {
+      if (my === renderToken) app.innerHTML = html`<main class="page"><p role="alert">${e.message}</p><a href="/map">Retry</a></main>`.s;
+    }
+    return;
+  }
   if (path === "/") {
     app.innerHTML = landing(user, config).s;
     disposeLanding = mountLanding(app);
@@ -101,7 +154,7 @@ async function render() {
     if (user && session.token) { go(HOME[user.role], true); return; }
     authView(app, path === "/register" ? "register" : "login", config, (u) => {
       toast(`Welcome, ${u.full_name.split(" ")[0]}.`);
-      go(u.onboarding_complete || u.role === "admin" ? HOME[u.role] : "/onboarding", true);
+      go(u.onboarding_complete || u.role !== "driver" ? HOME[u.role] : "/onboarding", true);
     });
     return;
   }
@@ -109,17 +162,18 @@ async function render() {
 
   // Fresh server view of the account (role and onboarding can change server-side).
   let me;
-  try { me = await api("/auth/me"); session.setUser(me); } catch { return; }
+  try { me = await api("/auth/me"); }
+  catch (e) {
+    if (my === renderToken) app.innerHTML = html`<main class="page"><p role="alert">${e.message}</p><a href="/">Retry</a></main>`.s;
+    return;
+  }
   if (my !== renderToken) return;
+  session.setUser(me);
 
   if (path === "/onboarding") {
     if (me.role === "admin") { go(HOME.admin, true); return; }
+    if (me.role === "commuter") { go("/app/book", true); return; }
     onboarding(app, me, config, (u) => { toast("Saved."); go(HOME[u.role], true); });
-    return;
-  }
-  if (path === "/app/book") {
-    if (me.role !== "commuter") { go(HOME[me.role], true); return; }
-    onboarding(app, me, config, (u) => { toast("Commute booking saved."); go(HOME[u.role], true); }, { booking: true });
     return;
   }
   const area = path.split("/")[1];
@@ -128,18 +182,27 @@ async function render() {
     toast("That area is for a different account type. Taking you to yours.", true);
     go(HOME[me.role], true); return;
   }
-  if (me.role !== "admin" && !me.onboarding_complete) { go("/onboarding", true); return; }
+  if (me.role === "driver" && !me.onboarding_complete) { go("/onboarding", true); return; }
+  if (me.role === "commuter" && !me.onboarding_complete && !["/app", "/app/book", "/app/safety", "/app/profile"].includes(path)) {
+    go("/app/book", true);
+    return;
+  }
 
   const route = match(ROLE_TABLES[me.role], path);
   if (!route) { app.innerHTML = shell(me.role, path, me, html`<div class="empty"><h3>We can't find that page</h3><a class="btn" href="${HOME[me.role]}" data-link>Back to home</a></div>`).s; wire(me.role, path); return; }
   app.innerHTML = shell(me.role, path, me, html`<div class="empty muted">Loading…</div>`).s;
   wire(me.role, path);
   try {
+    const live = livePages.has(path);
+    const revision = live ? await api("/revision").catch(()=>null) : null;
+    if (my !== renderToken) return;
     const out = await route(me, config);
     if (my !== renderToken) return;
     const host = $("#main");
     host.innerHTML = out.html.s;
-    if (out.mount) disposeRoute = out.mount(host, () => render()) || null;
+    const cleanup = out.mount?.(host, () => render(), go);
+    const stop = live ? watchPage(revision,my) : null;
+    disposeRoute = () => { stop?.(); if (typeof cleanup === "function") cleanup(); };
     document.title = `${out.title || "CommuteLoop"} · CommuteLoop`;
   } catch (e) {
     if (my !== renderToken) return;

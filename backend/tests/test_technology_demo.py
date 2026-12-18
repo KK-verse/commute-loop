@@ -34,7 +34,7 @@ def test_cab_scenario_optimizes_four_passengers_and_respects_capacity():
     assert all(row["estimated_savings"] >= 0 for row in result["fares"]["rows"])
 
 
-def test_incompatible_whitefield_request_is_rejected_with_reasons():
+def test_incompatible_sector_150_request_is_rejected_with_reasons():
     result = run_scenario("auto", "incompatible")
     rejected = result["failure_test"]
     assert result["success"] is True  # the original group remains valid
