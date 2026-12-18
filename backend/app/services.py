@@ -1,10 +1,14 @@
 """Shared business logic: recurring schedule generation, fare sharing, notifications, audit log."""
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import (AdminAction, Direction, Notification, RecurringPlan, TripInstance, TripStatus)
+from .models import (AdminAction, CommuteRequest, Direction, Notification, RecurringPlan, TripInstance, TripStatus)
+
+
+def today_ist():
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
 
 WEEKDAY_PATTERNS = {"mon_fri": [0, 1, 2, 3, 4], "mon_sat": [0, 1, 2, 3, 4, 5]}
 GENERATION_HORIZON_DAYS = 14
@@ -19,12 +23,14 @@ def pattern_for(days: list[int]) -> str:
 
 
 def generate_trip_instances(db: Session, plan: RecurringPlan, horizon_days: int = GENERATION_HORIZON_DAYS,
-                            is_demo: bool = False) -> int:
+                            is_demo: bool | None = None) -> int:
     """Create one TripInstance per travel date. Existing dates are left untouched, so a skipped
     day stays skipped and re-running the generator is safe (the worker calls this daily)."""
     if not plan.is_active:
         return 0
-    today = date.today()
+    if is_demo is None:
+        is_demo = db.get(CommuteRequest, plan.request_id).is_demo
+    today = today_ist()
     first = max(plan.start_date, today)
     last = today + timedelta(days=horizon_days)
     if plan.end_date:
@@ -57,7 +63,7 @@ def distance_proportional_fares(distances_km: list[float], total_fare: float) ->
 
 
 def auto_fare(distance_km: float, base_km: float = 2.0, base_fare: float = 36.0, per_km: float = 18.0) -> float:
-    """Illustrative Bengaluru auto tariff used in the project deck (Rs 36 for 2 km + Rs 18/km). SIMULATED."""
+    """Illustrative auto tariff used in the project deck (Rs 36 for 2 km + Rs 18/km). SIMULATED."""
     return base_fare + max(0.0, distance_km - base_km) * per_km
 
 

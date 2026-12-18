@@ -343,11 +343,11 @@ class Route(Base, Stamped):
     __tablename__ = "routes"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
     match_group_id: Mapped[str] = mapped_column(ForeignKey("match_groups.id", ondelete="CASCADE"), index=True)
-    geometry_polyline: Mapped[str | None] = mapped_column(Text, nullable=True)   # encoded polyline from routing API
+    geometry_polyline: Mapped[str | None] = mapped_column(Text, nullable=True)   # OSRM stores a GeoJSON LineString
     total_distance_m: Mapped[float | None] = mapped_column(Float, nullable=True)
     total_duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     direct_duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
-    source: Mapped[str] = mapped_column(String(24), default="simulated")  # google | mapbox | simulated
+    source: Mapped[str] = mapped_column(String(24), default="simulated")  # osrm | simulated
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -466,3 +466,18 @@ class AdminAction(Base):
     target_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     detail: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+
+
+class RideHold(Base):
+    """One reservation per person, date and direction across all drivers and recurring plans."""
+    __tablename__ = "ride_holds"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    travel_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    direction: Mapped[Direction] = mapped_column(_enum(Direction), primary_key=True)
+    match_group_id: Mapped[str] = mapped_column(ForeignKey("match_groups.id", ondelete="CASCADE"), index=True)
+
+
+class DismissedGroup(Base):
+    __tablename__ = "dismissed_groups"
+    driver_id: Mapped[str] = mapped_column(ForeignKey("driver_profiles.id"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)

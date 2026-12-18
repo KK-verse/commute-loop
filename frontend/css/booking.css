@@ -1,0 +1,94 @@
+.page:has(.booking) { max-width: 1600px; padding: 24px clamp(16px, 2.5vw, 44px); }
+.booking header, .book-legend, .book-progress, .book-confirm { display: flex; align-items: center; gap: 16px; }
+.booking header { justify-content: space-between; margin-bottom: 18px; }
+.booking header a { font-weight: 600; }
+.book-kicker { letter-spacing: .14em; color: var(--green-deep); font-size: .75rem; font-weight: 800; }
+.booking h1 { font-size: clamp(1.55rem, 2.6vw, 2.25rem); margin-top: 4px; }
+.book-grid { display: grid; grid-template-columns: minmax(320px, 378px) minmax(0, 1fr); gap: 20px; }
+.book-form, .book-map, .booking dialog, .saved-map {
+  background: white; border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); min-width: 0;
+}
+.book-form { padding: 22px; align-self: start; }
+.book-progress { font-size: .8rem; color: var(--ink-soft); font-weight: 600; }
+.book-progress progress { flex: 1; min-width: 0; height: 9px; accent-color: var(--green-deep); }
+.book-picker { position: relative; }
+.book-picker, .book-form fieldset { margin: 17px 0 0; padding: 0; border: 0; min-width: 0; }
+.book-picker label, .book-form legend { display: block; font-weight: 700; padding: 0; margin-bottom: 7px; font-size: .96rem; }
+.book-form input:not([type=checkbox]) { display: block; width: 100%; min-width: 0; height: 46px; font-size: 1rem; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: white; color: var(--navy); }
+.book-picker [role=listbox] { position: absolute; top: 100%; width: 100%; z-index: 5; background: white; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 26px #14223925; overflow: auto; max-height: min(240px, 32dvh); }
+.book-picker [role=option], .book-picker [role=listbox] p { display: block; background: white; color: var(--navy); border: 0; width: 100%; padding: 12px; min-height: 46px; text-align: left; }
+.book-picker [role=option]:hover, .book-picker [aria-selected=true] { background: var(--green-tint); cursor: pointer; }
+.book-picker small { display: block; color: var(--ink-soft); }
+.book-form .btn { margin-top: 18px; background: var(--green-deep); border-radius: 12px; min-height: 48px; }
+.book-form #locate { margin-top: 9px; background: var(--green-tint); color: var(--green-deep); min-height: 44px; padding: 0 8px; }
+.book-form #locate:hover { background: #d2efdf; }
+.book-form #adjust { margin-top: 6px; font-size: .88rem; min-height: 32px; }
+.book-position, .book-note, .booking p[role=alert] { color: var(--ink-soft); font-size: .87rem; margin-top: 7px; }
+.booking p[role=alert] { color: var(--red); }
+.book-position:empty, .book-note:empty, .booking p:empty { display: none; }
+.book-times, .book-days { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.book-times label { color: var(--ink-soft); font-size: .85rem; min-width: 0; }
+.book-times input { margin-top: 4px; }
+.book-days { grid-template-columns: repeat(7,minmax(0,1fr)); gap: 4px; }
+.book-days .chip span { width: 100%; justify-content: center; font-size: .8rem; min-height: 44px; border-radius: 10px; padding: 0; }
+.book-days .chip input { width: 100%; height: 100%; margin: 0; }
+.book-map, .saved-map { isolation: isolate; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.book-map { min-height: clamp(570px, calc(100dvh - 145px), 860px); }
+.book-canvas { flex: 1; z-index: 0; }
+.book-legend, .book-hint { padding: 13px 16px; font-weight: 600; font-size: .9rem; }
+.book-legend button { margin-left: auto; font-size: .85rem; }
+.book-hint { text-align: center; background: var(--navy); color: white; }
+.book-map .geo-alert, .saved-map .geo-alert { bottom: 72px; }
+:is(.booking,.saved-map) .Residential { --pin: #09834c; }
+:is(.booking,.saved-map) .Corporate { --pin: #1764da; }
+.book-legend span::before, .book-picker label::before, .book-summary :is(.Residential,.Corporate)::before {
+  content: ""; width: 10px; height: 10px; background: var(--pin); display: inline-block; border-radius: 50%; margin-right: 7px;
+}
+:is(.booking,.saved-map) .geo-pin { margin-right: 0; cursor: pointer; }
+:is(.booking,.saved-map) .geo-pin.chosen { box-shadow: 0 0 0 4px var(--pin), 0 0 0 7px white, 0 2px 15px 7px #16243f52; }
+.booking .geo-pin.chosen.Residential { cursor: grab; }
+.booking dialog { color: var(--navy); padding: 24px; width: min(92vw, 420px); margin: auto; }
+.booking dialog::backdrop { background: #101d33aa; }
+.booking dialog h2 { font-size: 1.45rem; }
+.book-summary { display: grid; gap: 8px; margin: 18px 0; }
+.book-summary :is(.Residential,.Corporate) { font-weight: 700; }
+.book-confirm { margin-top: 20px; flex-wrap: wrap; gap: 8px; }
+.book-confirm button { flex: auto; padding: 0 12px; }
+.saved-map { min-height: 360px; }
+.road-preview { padding: 12px 16px; color: white; background: var(--navy); }
+.road-top, .road-switch { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.road-top { justify-content: space-between; }
+.road-metrics { font: 700 1.1rem var(--f-display); }
+.road-pair { font-size: .92rem; font-weight: 600; margin: 5px 0 2px; overflow-wrap: anywhere; }
+.road-detail { font-size: .8rem; color: #cbd9f0; overflow-wrap: anywhere; }
+.road-preview button { font: 600 .82rem var(--f-body); color: white; background: transparent; padding: 8px 11px; min-height: 36px; border: 1px solid #7787a4; border-radius: 9px; cursor: pointer; }
+.road-preview button[aria-pressed=true] { background: white; border-color: white; color: var(--navy); }
+.road-preview .road-retry { margin-top: 7px; }
+.road-error .road-detail { color: #ffddbf; }
+.book-map:has(.road-preview:not([hidden])) .geo-alert, .saved-map .geo-alert { bottom: auto; top: 125px; }
+.book-canvas { min-height: 240px; }
+.book-canvas .leaflet-overlay-pane path { pointer-events: none; }
+@media(max-width: 1020px) {
+  .book-grid { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .book-map { grid-row: 1; min-height: 0; height: clamp(305px, 44dvh, 460px); }
+  .book-map:has(.road-preview:not([hidden])) { height: auto; }
+  .book-map:has(.road-preview:not([hidden])) .book-canvas { flex: none; height: clamp(245px, 34dvh, 380px); }
+  .road-preview { padding: 10px 12px; }
+  .road-preview button { min-height: 40px; padding: 7px 9px; }
+  .road-metrics { font-size: 1rem; }
+  .saved-map { min-height: 420px; }
+  .book-legend, .book-hint { font-size: .8rem; padding: 10px 12px; gap: 9px; }
+  .book-legend button { font-size: .8rem; }
+  .book-form { padding: 16px; }
+}
+@media(max-width: 860px) {
+  .page:has(.booking) { padding: 12px 12px 110px; }
+  .booking header { margin: 0 3px 12px; }
+  .book-grid .book-form { padding: 14px; }
+  .booking .geo-pin::after { content: ""; position: absolute; inset: -6px; }
+}
+@media(max-width: 370px) {
+  .book-times { grid-template-columns: minmax(0,1fr); }
+  .book-days { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .booking dialog { padding: 16px; }
+}

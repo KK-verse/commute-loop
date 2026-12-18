@@ -1,7 +1,9 @@
 from datetime import date, time
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+from .pilot import OFFICES, PICKUPS, POLYGONS, covers, distance_m, supports_pickup, validate_location
 
 
 class OtpRequest(BaseModel):
@@ -32,8 +34,8 @@ class LocationIn(BaseModel):
     pickup_latitude: float | None = Field(default=None, ge=-90, le=90)
     pickup_longitude: float | None = Field(default=None, ge=-180, le=180)
     confirmed: bool = False
-    accuracy_m: float | None = None
-    geocode_source: Literal["google", "mapbox", "manual", "demo"] = "manual"
+    accuracy_m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    geocode_source: Literal["noida", "manual", "demo"] = "manual"
 
 
 class RoutePointIn(BaseModel):
@@ -42,26 +44,55 @@ class RoutePointIn(BaseModel):
 
 
 class RoutePreviewIn(BaseModel):
+    # Always submit residential first. The server reverses the query for the ride home.
     origin: RoutePointIn
     destination: RoutePointIn
+    pickup_zone: str | None = None
+    direction: Literal["outbound", "return"] = "outbound"
+    approved_host: str | None = None
+
+    @model_validator(mode="after")
+    def pilot_only(self):
+        home = (self.origin.latitude, self.origin.longitude)
+        office = (self.destination.latitude, self.destination.longitude)
+        zones = [self.pickup_zone] if self.pickup_zone is not None else PICKUPS
+        if not any(supports_pickup(home, zone) for zone in zones):
+            raise ValueError("Choose a pickup inside the selected Noida service area.")
+        if not covers(office, POLYGONS["Noida"]) or not any(
+                distance_m(office, p["point"]) <= 1 for p in OFFICES.values()):
+            raise ValueError("Choose a listed Noida office.")
+        return self
 
 
-class CommuterOnboardingIn(BaseModel):
+class CommuterDetails(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr | None = None
-    company_name: str = Field(min_length=2, max_length=160)
-    city: Literal["Bengaluru", "Hyderabad", "Delhi NCR"]
-    home: LocationIn
-    office: LocationIn
-    arrival_time: time                       # office arrival deadline
-    departure_time: time | None = None       # evening return departure
-    working_days: list[int] = Field(min_length=1, max_length=7)
+    company_name: str | None = Field(default=None, min_length=2, max_length=160)
     preferred_vehicle: Literal["any", "bike", "auto", "taxi"] = "any"
     max_extra_minutes: int = Field(default=15, ge=0, le=90)
     prefers_fixed_group: bool = False
     accepts_alternative_matches: bool = True
+
+
+class CommuterOnboardingIn(CommuterDetails):
+    city: Literal["Noida"]
+    home: LocationIn
+    office: LocationIn
+    arrival_time: time                       # office arrival deadline
+    departure_time: time                    # same-day return departure
+    working_days: list[int] = Field(min_length=1, max_length=7)
     start_date: date | None = None
     end_date: date | None = None
+
+    @model_validator(mode="after")
+    def check_commute(self):
+        if self.arrival_time.tzinfo or self.departure_time.tzinfo or self.departure_time <= self.arrival_time:
+            raise ValueError("Enter local office times with return departure after arrival.")
+        if self.end_date and self.start_date and self.end_date < self.start_date:
+            raise ValueError("The last travel day must follow the start date.")
+        validate_location(self.home, PICKUPS)
+        validate_location(self.office, OFFICES)
+        return self
 
     @field_validator("working_days")
     @classmethod
@@ -85,7 +116,7 @@ class VehicleIn(BaseModel):
 class DriverOnboardingIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr | None = None
-    city: Literal["Bengaluru", "Hyderabad", "Delhi NCR"]
+    city: Literal["Noida"]
     licence_number: str = Field(min_length=6, max_length=32)
     licence_expiry: date | None = None
     vehicle: VehicleIn
@@ -95,6 +126,13 @@ class DriverOnboardingIn(BaseModel):
     morning_end: time | None = None
     evening_start: time | None = None
     evening_end: time | None = None
+
+    @field_validator("service_areas")
+    @classmethod
+    def pilot_areas(cls, areas):
+        if any(a not in PICKUPS and a not in OFFICES for a in areas):
+            raise ValueError("Choose service areas from the Noida pilot list.")
+        return list(dict.fromkeys(areas))
 
 
 class VerificationDecision(BaseModel):

@@ -1,4 +1,4 @@
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -8,9 +8,11 @@ from ..database import get_db
 from ..models import (CancellationRecord, CommutePreference, CommuteRequest, CommuterProfile, Direction,
                       DriverProfile, FareCalculation, LocationKind, MatchGroup, MatchParticipant, MatchStatus, Notification,
                       RecurringPlan, RequestStatus, Role, SavedLocation, TripInstance, TripStatus, User, Vehicle)
-from ..schemas import CommuterOnboardingIn, LocationIn, SkipIn
+from ..schemas import CommuterDetails, CommuterOnboardingIn, LocationIn, SkipIn
 from ..security import require_role
-from ..services import generate_trip_instances, pattern_for
+from ..services import generate_trip_instances, pattern_for, today_ist
+from ..reservations import check_edit, lock_writes, release, shared_dto
+from ..pilot import POOL_VERSION, pilot_group, pilot_plan, pilot_request, pilot_trip
 
 router = APIRouter(prefix="/api/commuter", tags=["commuter"])
 commuter_only = require_role(Role.commuter)
@@ -33,8 +35,8 @@ def loc_dto(l: SavedLocation | None) -> dict | None:
             "confirmed": l.confirmed, "accuracy_m": l.accuracy_m, "geocode_source": l.geocode_source}
 
 
-def _upsert_location(db: Session, user: User, kind: LocationKind, data: LocationIn) -> SavedLocation:
-    loc = db.scalar(select(SavedLocation).where(SavedLocation.user_id == user.id, SavedLocation.kind == kind))
+def _upsert_location(db: Session, user: User, kind: LocationKind, data: LocationIn, existing_id=None) -> SavedLocation:
+    loc = db.get(SavedLocation, existing_id) if existing_id else None
     if not loc:
         loc = SavedLocation(user_id=user.id, kind=kind)
         db.add(loc)
@@ -46,24 +48,20 @@ def _upsert_location(db: Session, user: User, kind: LocationKind, data: Location
 
 def _active_request(db: Session, user: User) -> CommuteRequest | None:
     return db.scalar(select(CommuteRequest).where(CommuteRequest.commuter_id == user.id,
-                                                  CommuteRequest.status != RequestStatus.closed)
+                                                  pilot_request(), CommuteRequest.status != RequestStatus.closed)
                      .order_by(CommuteRequest.created_at.desc()))
 
 
-@router.put("/onboarding")
-def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_only), db: Session = Depends(get_db)):
-    """Create or edit the commuter's profile, locations, preferences and recurring plans in one transaction."""
+def _save_details(body: CommuterDetails, user: User, db: Session):
+    check_edit(db, user.id)
     user.full_name = body.full_name.strip()
-    if body.email and body.email != user.email:
-        if db.scalar(select(User.id).where(User.email == body.email, User.id != user.id)):
+    if "email" in body.model_fields_set and body.email != user.email:
+        if body.email and db.scalar(select(User.id).where(User.email == body.email, User.id != user.id)):
             raise HTTPException(409, "This email is already used by another account.")
         user.email = body.email
     prof = user.commuter_profile or CommuterProfile(user_id=user.id)
-    prof.company_name, prof.city = body.company_name, body.city
+    prof.company_name, prof.city = body.company_name, "Noida"
     db.add(prof)
-
-    home = _upsert_location(db, user, LocationKind.home, body.home)
-    office = _upsert_location(db, user, LocationKind.office, body.office)
 
     pref = db.scalar(select(CommutePreference).where(CommutePreference.user_id == user.id)) or \
         CommutePreference(user_id=user.id)
@@ -72,9 +70,25 @@ def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_on
         body.accepts_alternative_matches
     db.add(pref)
 
-    req = _active_request(db, user) or CommuteRequest(commuter_id=user.id, home_location_id=home.id,
-                                                      office_location_id=office.id,
-                                                      arrival_deadline=body.arrival_time, travel_days=[])
+
+@router.put("/profile")
+def save_profile(body: CommuterDetails, user: User = Depends(commuter_only), db: Session = Depends(get_db)):
+    _save_details(body, user, db)
+    req = _active_request(db, user)
+    if req:
+        req.preferred_vehicle, req.max_extra_minutes = body.preferred_vehicle, body.max_extra_minutes
+        req.prefers_fixed_group = body.prefers_fixed_group
+    db.commit()
+    return get_profile(user, db)
+
+
+@router.put("/onboarding")
+def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_only), db: Session = Depends(get_db)):
+    """Create or edit only the active pilot request. Never reuse archived locations or plans."""
+    _save_details(body, user, db)
+    req = _active_request(db, user) or CommuteRequest(commuter_id=user.id, is_demo=user.is_demo)
+    home = _upsert_location(db, user, LocationKind.home, body.home, req.home_location_id)
+    office = _upsert_location(db, user, LocationKind.office, body.office, req.office_location_id)
     req.home_location_id, req.office_location_id = home.id, office.id
     req.arrival_deadline, req.evening_departure_time = body.arrival_time, body.departure_time
     req.travel_days, req.preferred_vehicle = body.working_days, body.preferred_vehicle
@@ -83,14 +97,12 @@ def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_on
     db.add(req)
     db.flush()
 
-    start = body.start_date or date.today()
+    today = today_ist()
+    start = body.start_date or today
     pattern = pattern_for(body.working_days)
-    wanted = [(Direction.morning, body.arrival_time)]
-    if body.departure_time:
-        wanted.append((Direction.evening, body.departure_time))
-    kept = set()
-    for direction, tt in wanted:
+    for direction, tt in ((Direction.morning, body.arrival_time), (Direction.evening, body.departure_time)):
         plan = db.scalar(select(RecurringPlan).where(RecurringPlan.commuter_id == user.id,
+                                                     RecurringPlan.request_id == req.id,
                                                      RecurringPlan.direction == direction))
         if not plan:
             plan = RecurringPlan(request_id=req.id, commuter_id=user.id, direction=direction, weekdays=[],
@@ -99,21 +111,17 @@ def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_on
         plan.request_id, plan.pattern, plan.weekdays = req.id, pattern, body.working_days
         plan.target_time, plan.start_date, plan.end_date, plan.is_active = tt, start, body.end_date, True
         db.flush()
-        kept.add(plan.id)
         # Plan edits: future, still-unmatched trips on days no longer selected are removed;
         # trips on skipped dates are preserved.
         for t in db.scalars(select(TripInstance).where(TripInstance.plan_id == plan.id,
-                                                       TripInstance.travel_date >= date.today(),
+                                                       TripInstance.travel_date >= today,
                                                        TripInstance.status == TripStatus.matching)):
-            if t.travel_date.weekday() not in body.working_days:
+            if (t.travel_date.weekday() not in body.working_days or t.travel_date < start
+                    or (body.end_date and t.travel_date > body.end_date)):
                 db.delete(t)
             else:
                 t.target_time = tt
         generate_trip_instances(db, plan)
-    # evening plan removed when the commuter clears a return time
-    for plan in db.scalars(select(RecurringPlan).where(RecurringPlan.commuter_id == user.id)):
-        if plan.id not in kept:
-            plan.is_active = False
     user.onboarding_complete = True
     db.commit()
     return get_profile(user, db)
@@ -122,14 +130,12 @@ def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_on
 @router.get("/profile")
 def get_profile(user: User = Depends(commuter_only), db: Session = Depends(get_db)):
     prof, pref = user.commuter_profile, db.scalar(select(CommutePreference).where(CommutePreference.user_id == user.id))
-    home = db.scalar(select(SavedLocation).where(SavedLocation.user_id == user.id,
-                                                 SavedLocation.kind == LocationKind.home))
-    office = db.scalar(select(SavedLocation).where(SavedLocation.user_id == user.id,
-                                                   SavedLocation.kind == LocationKind.office))
     req = _active_request(db, user)
+    home = db.get(SavedLocation, req.home_location_id) if req else None
+    office = db.get(SavedLocation, req.office_location_id) if req else None
     return {
         "full_name": user.full_name, "phone": user.phone, "email": user.email,
-        "company_name": prof.company_name if prof else None, "city": prof.city if prof else None,
+        "company_name": prof.company_name if prof and prof.city == "Noida" else None, "city": "Noida",
         "home": loc_dto(home), "office": loc_dto(office),
         "arrival_time": _t(req.arrival_deadline) if req else None,
         "departure_time": _t(req.evening_departure_time) if req else None,
@@ -139,7 +145,7 @@ def get_profile(user: User = Depends(commuter_only), db: Session = Depends(get_d
         "prefers_fixed_group": pref.prefers_fixed_group if pref else False,
         "accepts_alternative_matches": pref.accepts_alternative_matches if pref else True,
         "request_status": req.status.value if req else None,
-        "onboarding_complete": user.onboarding_complete,
+        "onboarding_complete": req is not None,
     }
 
 
@@ -160,7 +166,8 @@ def _trip_dto(db: Session, t: TripInstance) -> dict:
         if g.driver_id:
             d = db.get(DriverProfile, g.driver_id)
             v = db.get(Vehicle, g.vehicle_id) if g.vehicle_id else None
-            out["driver"] = {"name": d.user.full_name, "phone": d.user.phone}
+            out["driver"] = {"name": d.user.full_name,
+                             "phone": d.user.phone if g.status == MatchStatus.confirmed else None}
             if v:
                 out["vehicle"] = {"category": v.category.value, "model": v.model,
                                   "registration": v.registration_number}
@@ -179,8 +186,8 @@ def _trip_dto(db: Session, t: TripInstance) -> dict:
 
 @router.get("/dashboard")
 def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)):
-    today = date.today()
-    trips = db.scalars(select(TripInstance).where(TripInstance.commuter_id == user.id,
+    today = today_ist()
+    trips = db.scalars(select(TripInstance).where(pilot_trip(), TripInstance.commuter_id == user.id,
                                                   TripInstance.travel_date >= today,
                                                   TripInstance.travel_date <= today + timedelta(days=13))
                        .order_by(TripInstance.travel_date, TripInstance.target_time)).all()
@@ -191,20 +198,30 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
     week = []
     for i in range(7):
         d = monday + timedelta(days=i)
-        day_trips = db.scalars(select(TripInstance).where(TripInstance.commuter_id == user.id,
+        day_trips = db.scalars(select(TripInstance).where(pilot_trip(), TripInstance.commuter_id == user.id,
                                                           TripInstance.travel_date == d)).all()
         week.append({"date": d.isoformat(), "weekday": DAY_NAMES[i], "is_today": d == today,
                      "trips": [{"id": t.id, "direction": t.direction.value, "time": _t(t.target_time),
                                 "status": t.status.value} for t in day_trips]})
     pending = db.scalar(select(MatchParticipant).join(MatchGroup, MatchGroup.id == MatchParticipant.match_group_id)
                         .where(MatchParticipant.commuter_id == user.id, MatchParticipant.response == "pending",
-                               MatchGroup.status == MatchStatus.approved))
+                               pilot_group(), MatchGroup.status == MatchStatus.approved))
+    shared = db.scalar(select(MatchGroup).join(MatchParticipant).where(
+        MatchGroup.engine_version == POOL_VERSION, MatchParticipant.commuter_id == user.id,
+        MatchGroup.status.in_((MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)),
+        MatchGroup.travel_date >= today).order_by(MatchGroup.travel_date, MatchGroup.direction.desc()))
     req = _active_request(db, user)
     return {
-        "onboarding_complete": user.onboarding_complete,
+        "onboarding_complete": req is not None,
         "request_status": req.status.value if req else None,
         "next_trip": _trip_dto(db, nxt) if nxt else None,
         "pending_proposal": pending is not None,
+        "shared_group": ({**shared_dto(db, shared),
+                          "driver": db.get(DriverProfile, shared.driver_id).user.full_name,
+                          "my_trip": db.scalar(select(TripInstance.id).where(
+                              TripInstance.match_group_id == shared.id, TripInstance.commuter_id == user.id))}
+                         if shared and shared.status != MatchStatus.proposed else None),
+        "review_date": str(shared.travel_date) if shared and shared.status == MatchStatus.proposed else None,
         "week": week,
         "counts": {"upcoming": len(upcoming), "skipped": len(trips) - len(upcoming)},
         "data_sources": {"next_trip": "trip_instances", "week": "trip_instances",
@@ -214,8 +231,8 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
 
 @router.get("/trips")
 def list_trips(user: User = Depends(commuter_only), db: Session = Depends(get_db)):
-    today = date.today()
-    trips = db.scalars(select(TripInstance).where(TripInstance.commuter_id == user.id,
+    today = today_ist()
+    trips = db.scalars(select(TripInstance).where(pilot_trip(), TripInstance.commuter_id == user.id,
                                                   TripInstance.travel_date >= today)
                        .order_by(TripInstance.travel_date, TripInstance.target_time)).all()
     return [_trip_dto(db, t) for t in trips]
@@ -223,7 +240,7 @@ def list_trips(user: User = Depends(commuter_only), db: Session = Depends(get_db
 
 @router.get("/schedule")
 def schedule(user: User = Depends(commuter_only), db: Session = Depends(get_db)):
-    plans = db.scalars(select(RecurringPlan).where(RecurringPlan.commuter_id == user.id)
+    plans = db.scalars(select(RecurringPlan).where(pilot_plan(), RecurringPlan.commuter_id == user.id)
                        .order_by(RecurringPlan.direction)).all()
     return [{"id": p.id, "direction": p.direction.value, "pattern": p.pattern, "weekdays": p.weekdays,
              "time": _t(p.target_time), "start_date": p.start_date.isoformat(),
@@ -234,17 +251,22 @@ def schedule(user: User = Depends(commuter_only), db: Session = Depends(get_db))
 @router.post("/trips/{trip_id}/skip")
 def skip_trip(trip_id: str, body: SkipIn, user: User = Depends(commuter_only), db: Session = Depends(get_db)):
     """Skips ONE date. The recurring plan stays active and other dates are untouched."""
-    t = db.get(TripInstance, trip_id)
+    lock_writes(db)
+    t = db.scalar(select(TripInstance).where(pilot_trip(), TripInstance.id == trip_id))
     if not t or t.commuter_id != user.id:
         raise HTTPException(404, "Trip not found.")
     if t.status in (TripStatus.in_progress, TripStatus.completed, TripStatus.cancelled):
         raise HTTPException(409, "This trip can no longer be skipped.")
-    if t.travel_date < date.today():
+    if t.travel_date < today_ist():
         raise HTTPException(409, "This date has already passed.")
     was_matched = t.match_group_id is not None
     t.status = TripStatus.skipped
     db.add(CancellationRecord(trip_id=t.id, match_group_id=t.match_group_id, cancelled_by=user.id,
                               cancelled_by_role=Role.commuter, reason=body.reason, kind="skip"))
+    if was_matched:
+        group = db.get(MatchGroup, t.match_group_id)
+        if group.engine_version == POOL_VERSION:
+            release(db, group, "A commuter skipped this ride. We will look for another match.")
     db.commit()
     return {"ok": True, "trip_id": t.id, "status": t.status.value, "plan_still_active": True,
             "note": "Other passengers will be told about the change." if was_matched else None}
@@ -252,7 +274,8 @@ def skip_trip(trip_id: str, body: SkipIn, user: User = Depends(commuter_only), d
 
 @router.post("/trips/{trip_id}/unskip")
 def unskip_trip(trip_id: str, user: User = Depends(commuter_only), db: Session = Depends(get_db)):
-    t = db.get(TripInstance, trip_id)
+    lock_writes(db)
+    t = db.scalar(select(TripInstance).where(pilot_trip(), TripInstance.id == trip_id))
     if not t or t.commuter_id != user.id or t.status != TripStatus.skipped:
         raise HTTPException(404, "Skipped trip not found.")
     t.status = TripStatus.matching

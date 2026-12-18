@@ -1,7 +1,7 @@
 """Deterministic, isolated judge scenarios for explaining CommuteLoop matching.
 
 These fixtures never create User, CommuteRequest, MatchGroup, or TripInstance rows.
-The small directed-road approximation is explicitly illustrative, not live routing.
+The small bidirectional road approximation is explicitly illustrative, not live routing.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _passenger(pid: str, name: str, origin: str, departure: str, deadline: str,
     return {
         "id": pid, "name": name, "demo": True, "origin": origin,
         "origin_label": origin.replace("_", " ").title(), "destination": "office",
-        "destination_label": "Bellandur IT office" if corridor == "bellandur" else "Manyata Tech Park office",
+        "destination_label": "Windsor Grand" if corridor == "windsor_grand" else "Candor TechSpace",
         "preferred_departure": departure, "arrival_deadline": deadline,
         "preferred_vehicle": vehicle, "max_detour_minutes": max_detour,
         "travel_days": days, "corridor": corridor,
@@ -41,16 +41,16 @@ def _passenger(pid: str, name: str, origin: str, departure: str, deadline: str,
 SCENARIOS: dict[str, dict[str, Any]] = {
     "auto": {
         "id": "auto", "title": "Scenario A · Shared auto-rickshaw",
-        "subtitle": "Three commuters heading to an IT office near Bellandur",
-        "vehicle_label": "Auto-rickshaw", "vehicle_type": "auto", "corridor": "bellandur",
-        "destination": {"id": "office", "label": "IT office near Bellandur, Bengaluru", "node": "office"},
+        "subtitle": "Three commuters heading to Windsor Grand",
+        "vehicle_label": "Auto-rickshaw", "vehicle_type": "auto", "corridor": "windsor_grand",
+        "destination": {"id": "office", "label": "Windsor Grand, Noida", "node": "office"},
         "driver": {"name": "Demo Driver A", "verified": True, "vehicle": "Verified auto-rickshaw",
-                   "start": "marathahalli", "start_label": "Marathahalli", "available_from": "07:45",
+                   "start": "sector_46", "start_label": "Sector 46", "available_from": "07:45",
                    "capacity": 3, "legal_capacity": 3, "travel_days": [0, 1, 2, 3, 4]},
         "passengers": [
-            _passenger("a", "Commuter A", "marathahalli", "08:00", "09:00", "auto", 15, "bellandur", [0, 1, 2, 3, 4]),
-            _passenger("b", "Commuter B", "kadubeesanahalli", "08:05", "09:00", "auto", 15, "bellandur", [0, 1, 2, 3, 4]),
-            _passenger("c", "Commuter C", "panathur", "08:10", "09:00", "auto", 15, "bellandur", [0, 1, 2, 3, 4]),
+            _passenger("a", "Commuter A", "sector_46", "08:00", "09:00", "auto", 15, "windsor_grand", [0, 1, 2, 3, 4]),
+            _passenger("b", "Commuter B", "sector_45", "08:05", "09:00", "auto", 15, "windsor_grand", [0, 1, 2, 3, 4]),
+            _passenger("c", "Commuter C", "sector_44", "08:10", "09:00", "auto", 15, "windsor_grand", [0, 1, 2, 3, 4]),
         ],
         "departure_spread_limit_minutes": 20, "pickup_tolerance_minutes": 10,
         "pickup_cluster_road_limit_km": 16, "stop_dwell_minutes": 1,
@@ -58,22 +58,22 @@ SCENARIOS: dict[str, dict[str, Any]] = {
         "fares": {"auto_base_fare": 36, "base_km": 2, "auto_per_km": 18,
                   "cab_base_fare": 80, "cab_base_km": 2, "cab_per_km": 24},
         "nodes": [
-            {"id": "marathahalli", "label": "Marathahalli", "x": 90, "y": 75},
-            {"id": "kadubeesanahalli", "label": "Kadubeesanahalli", "x": 235, "y": 150},
-            {"id": "panathur", "label": "Panathur", "x": 360, "y": 215},
-            {"id": "office", "label": "Bellandur IT office", "x": 535, "y": 125},
-            {"id": "whitefield", "label": "Whitefield", "x": 90, "y": 295},
-            {"id": "other_office", "label": "Other office", "x": 535, "y": 325},
+            {"id": "sector_46", "label": "Sector 46", "x": 90, "y": 75},
+            {"id": "sector_45", "label": "Sector 45", "x": 235, "y": 150},
+            {"id": "sector_44", "label": "Sector 44", "x": 360, "y": 215},
+            {"id": "office", "label": "Windsor Grand", "x": 535, "y": 125},
+            {"id": "sector_150", "label": "Sector 150", "x": 90, "y": 295},
+            {"id": "other_office", "label": "Advant Navis Business Park", "x": 535, "y": 325},
         ],
         "edges": [
-            ["marathahalli", "kadubeesanahalli", 5.2, 8, "Marathahalli–Kadubeesanahalli corridor"],
-            ["kadubeesanahalli", "panathur", 3.6, 6, "Kadubeesanahalli–Panathur link"],
-            ["panathur", "office", 4.7, 9, "Panathur–Bellandur corridor"],
-            ["marathahalli", "office", 7.0, 13, "ORR southbound direct connector"],
-            ["kadubeesanahalli", "office", 8.4, 16, "Kadubeesanahalli–Bellandur connector"],
-            ["whitefield", "marathahalli", 15.5, 24, "Whitefield–ORR connector"],
-            ["whitefield", "other_office", 6.0, 16, "Whitefield–alternate office connector"],
-            ["office", "other_office", 18.0, 36, "Bellandur–alternate office connector"],
+            ["sector_46", "sector_45", 5.2, 8, "Sector 46–Sector 45 corridor"],
+            ["sector_45", "sector_44", 3.6, 6, "Sector 45–Sector 44 link"],
+            ["sector_44", "office", 4.7, 9, "Sector 44–Windsor Grand corridor"],
+            ["sector_46", "office", 7.0, 13, "Sector 46 southbound direct connector"],
+            ["sector_45", "office", 8.4, 16, "Sector 45–Windsor Grand connector"],
+            ["sector_150", "sector_46", 15.5, 24, "Sector 150–Sector 46 connector"],
+            ["sector_150", "other_office", 6.0, 16, "Sector 150–alternate office connector"],
+            ["office", "other_office", 18.0, 36, "Windsor Grand–alternate office connector"],
         ],
         "recurring_week": [
             {"day": "Monday", "status": "Confirmed"}, {"day": "Tuesday", "status": "Confirmed"},
@@ -83,17 +83,17 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     },
     "cab": {
         "id": "cab", "title": "Scenario B · Shared cab",
-        "subtitle": "Four commuters heading to a corporate office near Manyata Tech Park",
-        "vehicle_label": "Cab", "vehicle_type": "taxi", "corridor": "manyata",
-        "destination": {"id": "office", "label": "Corporate office near Manyata Tech Park, Bengaluru", "node": "office"},
+        "subtitle": "Four commuters heading to Candor TechSpace",
+        "vehicle_label": "Cab", "vehicle_type": "taxi", "corridor": "candor",
+        "destination": {"id": "office", "label": "Candor TechSpace, Noida", "node": "office"},
         "driver": {"name": "Demo Driver B", "verified": True, "vehicle": "Eligible verified cab",
-                   "start": "hebbal", "start_label": "Hebbal", "available_from": "07:45",
+                   "start": "sector_107", "start_label": "Sector 107", "available_from": "07:45",
                    "capacity": 4, "legal_capacity": 4, "travel_days": [0, 1, 2, 3, 4]},
         "passengers": [
-            _passenger("a", "Commuter A", "hebbal", "08:00", "09:15", "taxi", 20, "manyata", [0, 1, 2, 3, 4]),
-            _passenger("b", "Commuter B", "nagawara", "08:05", "09:15", "taxi", 20, "manyata", [0, 1, 2, 3, 4]),
-            _passenger("c", "Commuter C", "thanisandra", "08:10", "09:15", "taxi", 20, "manyata", [0, 1, 2, 3, 4]),
-            _passenger("d", "Commuter D", "hennur", "08:15", "09:15", "taxi", 20, "manyata", [0, 1, 2, 3, 4]),
+            _passenger("a", "Commuter A", "sector_107", "08:00", "09:15", "taxi", 20, "candor", [0, 1, 2, 3, 4]),
+            _passenger("b", "Commuter B", "sector_104", "08:05", "09:15", "taxi", 20, "candor", [0, 1, 2, 3, 4]),
+            _passenger("c", "Commuter C", "sector_110", "08:10", "09:15", "taxi", 20, "candor", [0, 1, 2, 3, 4]),
+            _passenger("d", "Commuter D", "sector_137", "08:15", "09:15", "taxi", 20, "candor", [0, 1, 2, 3, 4]),
         ],
         "departure_spread_limit_minutes": 20, "pickup_tolerance_minutes": 10,
         "pickup_cluster_road_limit_km": 16, "stop_dwell_minutes": 1,
@@ -101,24 +101,24 @@ SCENARIOS: dict[str, dict[str, Any]] = {
         "fares": {"auto_base_fare": 36, "base_km": 2, "auto_per_km": 18,
                   "cab_base_fare": 80, "cab_base_km": 2, "cab_per_km": 24},
         "nodes": [
-            {"id": "hebbal", "label": "Hebbal", "x": 80, "y": 80},
-            {"id": "nagawara", "label": "Nagawara", "x": 210, "y": 140},
-            {"id": "thanisandra", "label": "Thanisandra", "x": 340, "y": 210},
-            {"id": "hennur", "label": "Hennur", "x": 455, "y": 280},
-            {"id": "office", "label": "Manyata Tech Park office", "x": 535, "y": 105},
-            {"id": "whitefield", "label": "Whitefield", "x": 80, "y": 340},
-            {"id": "other_office", "label": "Other office", "x": 535, "y": 355},
+            {"id": "sector_107", "label": "Sector 107", "x": 80, "y": 80},
+            {"id": "sector_104", "label": "Sector 104", "x": 210, "y": 140},
+            {"id": "sector_110", "label": "Sector 110", "x": 340, "y": 210},
+            {"id": "sector_137", "label": "Sector 137", "x": 455, "y": 280},
+            {"id": "office", "label": "Candor TechSpace", "x": 535, "y": 105},
+            {"id": "sector_150", "label": "Sector 150", "x": 80, "y": 340},
+            {"id": "other_office", "label": "Advant Navis Business Park", "x": 535, "y": 355},
         ],
         "edges": [
-            ["hebbal", "nagawara", 3.3, 4, "Hebbal–Nagawara link"],
-            ["nagawara", "thanisandra", 4.4, 6, "Nagawara–Thanisandra corridor"],
-            ["thanisandra", "hennur", 5.0, 8, "Thanisandra–Hennur link"],
-            ["hennur", "office", 3.8, 7, "Hennur–Manyata approach"],
-            ["hebbal", "office", 6.2, 10, "Hebbal–Manyata direct connector"],
-            ["thanisandra", "office", 4.5, 6, "Thanisandra–Manyata connector"],
-            ["whitefield", "hebbal", 19.0, 32, "Whitefield–Hebbal connector"],
-            ["whitefield", "other_office", 5.0, 14, "Whitefield–alternate office connector"],
-            ["office", "other_office", 22.0, 40, "Manyata–alternate office connector"],
+            ["sector_107", "sector_104", 3.3, 4, "Sector 107–Sector 104 link"],
+            ["sector_104", "sector_110", 4.4, 6, "Sector 104–Sector 110 corridor"],
+            ["sector_110", "sector_137", 5.0, 8, "Sector 110–Sector 137 link"],
+            ["sector_137", "office", 3.8, 7, "Sector 137–Candor approach"],
+            ["sector_107", "office", 6.2, 10, "Sector 107–Candor direct connector"],
+            ["sector_110", "office", 4.5, 6, "Sector 110–Candor connector"],
+            ["sector_150", "sector_107", 19.0, 32, "Sector 150–Sector 107 connector"],
+            ["sector_150", "other_office", 5.0, 14, "Sector 150–alternate office connector"],
+            ["office", "other_office", 22.0, 40, "Candor–alternate office connector"],
         ],
         "recurring_week": [
             {"day": "Monday", "status": "Confirmed"}, {"day": "Tuesday", "status": "Confirmed"},
@@ -421,7 +421,7 @@ def _public_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
     keep = {k: v for k, v in scenario.items() if k not in {"edges", "nodes"}}
     keep["map"] = {"nodes": scenario["nodes"], "routes_simulated": True,
                    "edges": [{"from": edge[0], "to": edge[1]} for edge in scenario["edges"]],
-                   "label": "Simulated Bengaluru road graph · not live road distances or traffic"}
+                   "label": "Simulated Noida road graph · not live road distances or traffic"}
     keep["matching_weights"] = [{"key": key, "label": WEIGHT_LABELS[key],
                                  "weight_percent": scenario["matching_weights"][key]} for key in WEIGHT_LABELS]
     return keep
@@ -432,14 +432,14 @@ def list_scenarios() -> dict[str, Any]:
             "scenarios": [_public_scenario(SCENARIOS[key]) for key in ("auto", "cab")],
             "stages": STAGE_NAMES, "weights_configurable": True,
             "storage": "Fixtures are isolated from real users and operational database records.",
-            "routing": "The current app has no live Google Maps or Mapbox route adapter. This judge module uses a deterministic, labelled simulated road graph."}
+            "routing": "This demo uses a simulated Noida graph. Commuter road previews run separately."}
 
 
 def _run_failure_test(scenario: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
     incompatible = {
-        "id": "whitefield", "name": "Sample Commuter E", "demo": True,
-        "origin": "whitefield", "origin_label": "Whitefield",
-        "destination": "other_office", "destination_label": "Different office, Bengaluru",
+        "id": "sector_150", "name": "Sample Commuter E", "demo": True,
+        "origin": "sector_150", "origin_label": "Sector 150",
+        "destination": "other_office", "destination_label": "Advant Navis Business Park",
         "preferred_departure": "10:30", "arrival_deadline": "10:00",
         "preferred_vehicle": scenario["vehicle_type"], "max_detour_minutes": 20,
         "travel_days": [0, 1, 2, 3, 4], "corridor": "different_destination",
@@ -450,7 +450,7 @@ def _run_failure_test(scenario: dict[str, Any], base: dict[str, Any]) -> dict[st
         failed.append({"constraint": "Destination compatibility", "reason": f"The commuter is travelling to {incompatible['destination_label']}, while the group is going to {scenario['destination']['label']}."})
     if not road or road["distance_km"] > scenario["pickup_cluster_road_limit_km"]:
         distance = "no connected road path" if not road else f"{road['distance_km']} road km"
-        failed.append({"constraint": "Road-route/geographic compatibility", "reason": f"Whitefield to the group corridor is {distance}; the configured pickup-cluster limit is {scenario['pickup_cluster_road_limit_km']} road km."})
+        failed.append({"constraint": "Road-route/geographic compatibility", "reason": f"Sector 150 to the group corridor is {distance}; the configured pickup-cluster limit is {scenario['pickup_cluster_road_limit_km']} road km."})
     if incompatible["corridor"] != scenario["corridor"]:
         failed.append({"constraint": "Direction compatibility", "reason": "The sample request is tagged to a different office corridor."})
     if _minutes(incompatible["preferred_departure"]) >= _minutes(incompatible["arrival_deadline"]):
@@ -575,7 +575,7 @@ def run_scenario(scenario_id: str, mode: str = "standard", weights: dict[str, fl
         "failure_test": failure, "capacity_test": capacity_failure,
         "map": {"nodes": list(node_lookup.values()), "routes": map_routes,
                 "selected_order": selected["order"] if selected else [],
-                "routes_simulated": True, "label": "Simulated Bengaluru road graph · not live road distances or traffic"},
+                "routes_simulated": True, "label": "Simulated Noida road graph · not live road distances or traffic"},
         "recurring_week": scenario["recurring_week"],
         "configuration": {"pickup_tolerance_minutes": scenario["pickup_tolerance_minutes"],
                           "departure_spread_limit_minutes": scenario["departure_spread_limit_minutes"],

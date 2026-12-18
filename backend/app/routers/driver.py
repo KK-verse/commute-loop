@@ -7,12 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import config
+from ..reservations import check_edit, lock_writes, shared_dto
+from ..pilot import OFFICES, PICKUPS, pilot_assignment
 from ..database import get_db
 from ..models import (AssignmentStatus, DriverAssignment, DriverDocument, DriverProfile, MatchGroup, MatchStatus,
                       MatchParticipant, Role, Route, User, Vehicle, VehicleType, Verification)
 from ..schemas import DriverOnboardingIn
 from ..security import require_role
-from ..services import release_group_trips, try_confirm
+from ..services import release_group_trips, today_ist, try_confirm
 
 router = APIRouter(prefix="/api/driver", tags=["driver"])
 driver_only = require_role(Role.driver)
@@ -45,6 +47,7 @@ def vehicle_dto(v: Vehicle | None) -> dict | None:
 
 @router.put("/onboarding")
 def save_onboarding(body: DriverOnboardingIn, user: User = Depends(driver_only), db: Session = Depends(get_db)):
+    check_edit(db, user.id)
     v = body.vehicle
     ceiling = SANITY_CEILING[v.category]
     if v.permitted_passenger_capacity > ceiling:
@@ -62,6 +65,7 @@ def save_onboarding(body: DriverOnboardingIn, user: User = Depends(driver_only),
             raise HTTPException(409, "This email is already used by another account.")
         user.email = body.email
     user.full_name = body.full_name.strip()
+    region_changed = prof.city != "Noida"
     prof.city, prof.licence_number, prof.licence_expiry = body.city, body.licence_number.upper(), body.licence_expiry
     prof.service_areas = [{"name": a} for a in body.service_areas]
     prof.available_days = sorted(set(body.available_days))
@@ -79,7 +83,7 @@ def save_onboarding(body: DriverOnboardingIn, user: User = Depends(driver_only),
     veh.insurance_expiry, veh.permit_number = v.insurance_expiry, v.permit_number
     db.add(veh)
     # Changing vehicle identity or capacity sends the driver back to review.
-    if material_change and prof.verification_status == Verification.approved:
+    if (material_change or region_changed) and prof.verification_status == Verification.approved:
         prof.verification_status = Verification.pending
         veh.eligibility_status = Verification.pending
     user.onboarding_complete = True
@@ -91,10 +95,10 @@ def save_onboarding(body: DriverOnboardingIn, user: User = Depends(driver_only),
 def get_profile(user: User = Depends(driver_only), db: Session = Depends(get_db)):
     p = _profile(user)
     veh = db.scalar(select(Vehicle).where(Vehicle.driver_id == p.id))
-    return {"full_name": user.full_name, "phone": user.phone, "email": user.email, "city": p.city,
+    return {"full_name": user.full_name, "phone": user.phone, "email": user.email, "city": "Noida",
             "licence_number": p.licence_number,
             "licence_expiry": p.licence_expiry.isoformat() if p.licence_expiry else None,
-            "service_areas": [a["name"] for a in (p.service_areas or [])],
+            "service_areas": [a["name"] for a in (p.service_areas or []) if a["name"] in PICKUPS or a["name"] in OFFICES],
             "available_days": p.available_days or [], "morning_start": _t(p.morning_start),
             "morning_end": _t(p.morning_end), "evening_start": _t(p.evening_start),
             "evening_end": _t(p.evening_end), "verification_status": p.verification_status.value,
@@ -143,7 +147,7 @@ def _assignment_dto(db: Session, a: DriverAssignment) -> dict:
             "date": g.travel_date.isoformat() if g.travel_date else None, "direction": g.direction.value,
             "passenger_count": len(parts), "is_demo": g.is_demo,
             "expected_duration_min": round(route.total_duration_s / 60) if route and route.total_duration_s else None,
-            "route_is_simulated": route.is_simulated if route else None,
+            "route_is_simulated": route.is_simulated if route else None, "shared": shared_dto(db, g),
             "passengers": [{"name": db.get(User, p.commuter_id).full_name, "order": p.pickup_order,
                             "pickup_time": _t(p.est_pickup_time)} for p in parts]}
 
@@ -152,8 +156,9 @@ def _assignment_dto(db: Session, a: DriverAssignment) -> dict:
 def dashboard(user: User = Depends(driver_only), db: Session = Depends(get_db)):
     p = _profile(user)
     veh = db.scalar(select(Vehicle).where(Vehicle.driver_id == p.id))
-    approved = p.verification_status == Verification.approved
-    out = {"onboarding_complete": user.onboarding_complete, "verification_status": p.verification_status.value,
+    approved = p.city == "Noida" and p.verification_status == Verification.approved
+    out = {"today_ist": str(today_ist()), "days": p.available_days or [], "demo": user.is_demo,
+           "onboarding_complete": user.onboarding_complete, "verification_status": p.verification_status.value,
            "verification_note": p.verification_note, "can_receive_assignments": approved,
            "vehicle": vehicle_dto(veh), "seats_available": veh.permitted_passenger_capacity if veh else None,
            "today": [], "upcoming": [], "offers": [],
@@ -161,10 +166,12 @@ def dashboard(user: User = Depends(driver_only), db: Session = Depends(get_db)):
                             "seats": "vehicles.permitted_passenger_capacity"}}
     if not approved:
         return out
-    today = date.today()
-    rows = db.scalars(select(DriverAssignment).where(DriverAssignment.driver_id == p.id)).all()
+    today = today_ist()
+    rows = db.scalars(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.driver_id == p.id)).all()
     for a in rows:
-        if db.get(MatchGroup, a.match_group_id).status not in (MatchStatus.approved, MatchStatus.confirmed):
+        group = db.get(MatchGroup, a.match_group_id)
+        if group.status not in (MatchStatus.approved, MatchStatus.confirmed) or (
+                group.travel_date and group.travel_date < today):
             continue  # still under admin review
         dto = _assignment_dto(db, a)
         if a.status == AssignmentStatus.offered:
@@ -178,9 +185,9 @@ def dashboard(user: User = Depends(driver_only), db: Session = Depends(get_db)):
 @router.get("/requests")
 def ride_requests(user: User = Depends(driver_only), db: Session = Depends(get_db)):
     p = _profile(user)
-    if p.verification_status != Verification.approved:
+    if p.city != "Noida" or p.verification_status != Verification.approved:
         return []
-    rows = db.scalars(select(DriverAssignment).where(DriverAssignment.driver_id == p.id,
+    rows = db.scalars(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.driver_id == p.id,
                                                      DriverAssignment.status == AssignmentStatus.offered)).all()
     return [_assignment_dto(db, a) for a in rows
             if db.get(MatchGroup, a.match_group_id).status == MatchStatus.approved]
@@ -188,12 +195,13 @@ def ride_requests(user: User = Depends(driver_only), db: Session = Depends(get_d
 
 @router.post("/assignments/{assignment_id}/{decision}")
 def respond(assignment_id: str, decision: str, user: User = Depends(driver_only), db: Session = Depends(get_db)):
+    lock_writes(db)
     if decision not in ("accept", "reject"):
         raise HTTPException(404, "Unknown action.")
     p = _profile(user)
-    if p.verification_status != Verification.approved:
+    if p.city != "Noida" or p.verification_status != Verification.approved:
         raise HTTPException(403, "Your documents must be approved before you can take assignments.")
-    a = db.get(DriverAssignment, assignment_id)
+    a = db.scalar(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.id == assignment_id))
     if not a or a.driver_id != p.id:
         raise HTTPException(404, "Assignment not found.")
     if a.status != AssignmentStatus.offered:
@@ -201,6 +209,8 @@ def respond(assignment_id: str, decision: str, user: User = Depends(driver_only)
     a.status = AssignmentStatus.accepted if decision == "accept" else AssignmentStatus.rejected
     a.responded_at = datetime.now(timezone.utc)
     g = db.get(MatchGroup, a.match_group_id)
+    if g.status != MatchStatus.approved:
+        raise HTTPException(409, "This proposal is not open for a response.")
     if decision == "reject":  # send the group back for re-matching
         g.status = MatchStatus.proposed
         release_group_trips(db, g, "The driver could not take this ride. We are finding another match.")
@@ -215,9 +225,9 @@ def next_route(user: User = Depends(driver_only), db: Session = Depends(get_db))
     """Stops of the driver's next accepted/offered assignment. Marked simulated unless a routing API produced it."""
     from ..models import RouteStop
     p = _profile(user)
-    if p.verification_status != Verification.approved:
+    if p.city != "Noida" or p.verification_status != Verification.approved:
         return None
-    rows = db.scalars(select(DriverAssignment).where(DriverAssignment.driver_id == p.id,
+    rows = db.scalars(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.driver_id == p.id,
                                                      DriverAssignment.status.in_(
                                                          (AssignmentStatus.accepted, AssignmentStatus.offered)))).all()
     if not rows:
@@ -226,7 +236,11 @@ def next_route(user: User = Depends(driver_only), db: Session = Depends(get_db))
             (MatchStatus.approved, MatchStatus.confirmed)]
     if not rows:
         return None
-    a = min(rows, key=lambda x: (x.status != AssignmentStatus.accepted, x.created_at))
+    rows = [a for a in rows if (db.get(MatchGroup, a.match_group_id).travel_date or today_ist()) >= today_ist()]
+    if not rows:
+        return None
+    a = min(rows, key=lambda x: (db.get(MatchGroup, x.match_group_id).travel_date or today_ist(),
+                                db.get(MatchGroup, x.match_group_id).direction.value != "morning"))
     g = db.get(MatchGroup, a.match_group_id)
     route = db.scalar(select(Route).where(Route.match_group_id == g.id))
     stops = db.scalars(select(RouteStop).where(RouteStop.route_id == route.id).order_by(RouteStop.sequence)).all() \

@@ -40,12 +40,8 @@ export function landing(user, config = {}) {
   const appLabel = user?.role === "commuter" || !user ? "Book a commute" : "Open your app";
   const demoHref = user?.role === "admin" ? "/admin/technology-demo" : "#technology";
   const demoLabel = user?.role === "admin" ? "Open technology demo" : "Explore the matching logic";
-  const mapStatus = config.maps?.live
-    ? `Map provider configured: ${config.maps.provider}. This page does not request live routes.`
-    : "Google Maps and live routing are not configured in this local build.";
-  const mapNote = config.maps?.live
-    ? "Live road geometry is not drawn here yet. Route previews stay out of the marketing page until the map client is connected."
-    : "This build has no Maps API key. We do not draw made-up roads or present illustrative travel times as live guidance.";
+  const mapStatus = "Noida · OpenStreetMap";
+  const mapNote = "Explore office campuses and residential sectors on the Noida map. Filter by location type or search for a sector.";
 
   return html`
   <div class="lp-site" id="main" data-experience="3d">
@@ -72,19 +68,19 @@ export function landing(user, config = {}) {
       <div class="lp-hero-inner">
         <div class="lp-copy">
           <p class="lp-eyebrow"><span></span>The future of everyday commuting</p>
-          <h1>Your daily commute.<br><em>Reimagined.</em></h1>
-          <p class="lp-lede">Why travel alone when your everyday route could connect you with others? CommuteLoop intelligently coordinates recurring office journeys through route compatibility, timing and shared mobility.</p>
+          <h1>Your Noida commute.<br><em>Reimagined.</em></h1>
+          <p class="lp-lede">Choose your pickup and office on the Noida map. Set your hours and travel days once, then manage each trip from your dashboard.</p>
           <div class="lp-hero-actions">
             <a class="lp-button lp-button-primary" href="${appHref}" data-link>${appLabel}<span aria-hidden="true">↗</span></a>
-            <a class="lp-button lp-button-secondary" href="#how">Explore how it works<span aria-hidden="true">↓</span></a>
+            <a class="lp-button lp-button-secondary" href="/map" data-link>Explore Noida map<span aria-hidden="true">↗</span></a>
           </div>
-          <div class="lp-trustline"><span class="lp-trust-mark">${icon("check")}</span><span>Built around real schedules, real capacity limits and recurring trips.</span></div>
+          <div class="lp-trustline"><span class="lp-trust-mark">${icon("check")}</span><span>13 residential zones · 9 corporate destinations</span></div>
         </div>
 
         <aside class="lp-route-card" aria-label="Illustrative shared commute concept">
-          <div class="lp-card-top"><div><span class="lp-card-kicker">BENGALURU · CONCEPT VIEW</span><h2>Three journeys,<br>one shared direction.</h2></div><span class="lp-card-mark" aria-hidden="true">↗</span></div>
+          <div class="lp-card-top"><div><span class="lp-card-kicker">NOIDA · CONCEPT VIEW</span><h2>Three journeys,<br>one shared direction.</h2></div><span class="lp-card-mark" aria-hidden="true">↗</span></div>
           <div class="lp-route-visual" aria-hidden="true"><span class="lp-route-line"></span><span class="lp-route-point lp-point-a"></span><span class="lp-route-point lp-point-b"></span><span class="lp-route-point lp-point-c"></span><span class="lp-route-point lp-point-d"></span><span class="lp-route-car">CL</span></div>
-          <div class="lp-route-labels"><span>Marathahalli</span><span>Kadubeesanahalli</span><span>Panathur</span><span>Bellandur</span></div>
+          <div class="lp-route-labels"><span>Sector 46</span><span>Sector 45</span><span>Sector 44</span><span>Windsor Grand</span></div>
           <div class="lp-route-foot"><span><i></i> Shared commute concept</span><span class="lp-sim-pill">ILLUSTRATIVE</span></div>
           <p class="lp-card-caption">City artwork is atmospheric. This is not a live map or a navigation route.</p>
         </aside>
@@ -111,15 +107,15 @@ export function landing(user, config = {}) {
 
     <section class="lp-tech-section" id="technology" aria-labelledby="lp-tech-title">
       <div class="lp-tech-orbit" aria-hidden="true"><span></span><span></span><span></span><b>CL</b></div>
-      <div class="lp-tech-copy"><p class="lp-overline">THE INTELLIGENCE BEHIND THE JOURNEY</p><h2 id="lp-tech-title">A score with<br><em>hard limits.</em></h2><p>The compatibility score ranks candidates only after feasibility checks. A high score cannot override a missed deadline, an unacceptable detour or a full vehicle.</p><div class="lp-tech-gates"><span><i>✓</i> Vehicle capacity</span><span><i>✓</i> Arrival deadline</span><span><i>✓</i> Detour limits</span></div><a class="lp-button lp-button-light" href="${demoHref}" ${user?.role === "admin" ? 'data-link' : ""}>${demoLabel}<span aria-hidden="true">↗</span></a></div>
+      <div class="lp-tech-copy"><p class="lp-overline">MATCHING DEMONSTRATION</p><h2 id="lp-tech-title">A score with<br><em>hard limits.</em></h2><p>In the simulated scenarios, the compatibility score ranks candidates only after feasibility checks. A high score cannot override a missed deadline, an unacceptable detour or a full vehicle.</p><div class="lp-tech-gates"><span><i>✓</i> Vehicle capacity</span><span><i>✓</i> Arrival deadline</span><span><i>✓</i> Detour limits</span></div><a class="lp-button lp-button-light" href="${demoHref}" ${user?.role === "admin" ? 'data-link' : ""}>${demoLabel}<span aria-hidden="true">↗</span></a></div>
       <div class="lp-weights" aria-label="Illustrative initial matching weights">${weights.map(([label, weight], index) => html`<div class="lp-weight-row"><div class="lp-weight-name"><span>${String(index + 1).padStart(2, "0")} &nbsp; ${label}</span><strong>${weight}%</strong></div><div class="lp-weight-track"><span style="--weight:${weight}%"></span></div></div>`)}</div>
       <p class="lp-tech-caption">Initial proposed weights shown. Admins can adjust weights in the isolated judge demonstration.</p>
     </section>
 
     <section class="lp-section lp-map-section" id="routes" aria-labelledby="lp-map-title">
       <div class="lp-map-card">
-        <div class="lp-map-copy"><p class="lp-overline">BUILT FOR BENGALURU. READY TO EXPAND.</p><h2 id="lp-map-title">Real roads deserve<br><em>real routing data.</em></h2><p>${mapNote}</p><a class="lp-text-link" href="${user?.role === "admin" ? "/admin/technology-demo" : "/login"}" ${user?.role === "admin" ? 'data-link' : 'data-link'}>${user?.role === "admin" ? "Open the simulated judge demo" : "Sign in to explore the platform"}<span aria-hidden="true">↗</span></a></div>
-        <div class="lp-map-status-card"><div class="lp-map-status-head"><span class="lp-map-status-dot"></span><span>${mapStatus}</span></div><div class="lp-map-grid" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><b>MAP</b></div><p>Route geometry and travel times are intentionally omitted until a live routing provider is connected.</p></div>
+        <div class="lp-map-copy"><p class="lp-overline">NOIDA PILOT</p><h2 id="lp-map-title">Find your sector<br><em>on the map.</em></h2><p>${mapNote}</p><a class="lp-text-link" href="/map" data-link>Explore pilot locations<span aria-hidden="true">↗</span></a></div>
+        <div class="lp-map-status-card"><div class="lp-map-status-head"><span class="lp-map-status-dot"></span><span>${mapStatus}</span></div><div class="lp-map-grid" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><b>MAP</b></div><p>Blue markers show offices. Green markers show residential zones.</p></div>
       </div>
     </section>
 

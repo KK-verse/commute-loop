@@ -16,8 +16,13 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 def user_dto(u: User) -> dict:
+    onboarded = u.onboarding_complete
+    if u.role == Role.driver:
+        onboarded = onboarded and u.driver_profile.city == "Noida"
+    if u.role == Role.commuter:
+        onboarded = onboarded and u.commuter_profile.city == "Noida"
     return {"id": u.id, "full_name": u.full_name, "phone": u.phone, "email": u.email, "role": u.role.value,
-            "onboarding_complete": u.onboarding_complete, "is_demo": u.is_demo}
+            "onboarding_complete": onboarded, "is_demo": u.is_demo}
 
 
 @router.post("/request-otp")
@@ -77,9 +82,9 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     db.add(user)
     db.flush()
     if role == Role.commuter:
-        db.add(CommuterProfile(user_id=user.id))
+        db.add(CommuterProfile(user_id=user.id, city="Noida"))
     else:
-        db.add(DriverProfile(user_id=user.id))
+        db.add(DriverProfile(user_id=user.id, city="Noida"))
     db.commit()
     token, exp = issue_token(db, user)
     return {"token": token, "expires_at": exp.isoformat(), "user": user_dto(user)}

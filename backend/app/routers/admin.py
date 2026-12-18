@@ -5,12 +5,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import config
+from ..pilot import pilot_group, pilot_request, pilot_trip
 from ..database import get_db
-from ..models import (CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, Role,
+from ..reservations import lock_writes, release
+from ..models import (CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, RideHold, Role,
                       SafetyIncident, TripInstance, TripStatus, User, Vehicle, Verification)
 from ..schemas import VerificationDecision
 from ..security import require_role
-from ..services import audit, notify
+from ..services import audit, notify, today_ist
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 admin_only = require_role(Role.admin)
@@ -29,7 +31,8 @@ def _split(db: Session, model, *conds, demo_col=None) -> dict:
 def overview(_: User = Depends(admin_only), db: Session = Depends(get_db)):
     cancelled = (TripStatus.cancelled, TripStatus.skipped)
     unassigned = (TripStatus.no_match, TripStatus.reassignment_pending)
-    drivers_q = select(func.count()).select_from(DriverProfile).join(User, User.id == DriverProfile.user_id)
+    drivers_q = select(func.count()).select_from(DriverProfile).join(User, User.id == DriverProfile.user_id).where(
+        DriverProfile.city == "Noida")
     pending_drivers = db.scalar(drivers_q.where(DriverProfile.verification_status == Verification.pending,
                                                 User.onboarding_complete.is_(True)))
     pending_demo = db.scalar(drivers_q.where(DriverProfile.verification_status == Verification.pending,
@@ -41,12 +44,12 @@ def overview(_: User = Depends(admin_only), db: Session = Depends(get_db)):
             "registered_drivers": _split(db, User, User.role == Role.driver),
             "pending_driver_verifications": {"total": pending_drivers, "real": pending_drivers - pending_demo,
                                              "demo": pending_demo},
-            "active_commute_requests": _split(db, CommuteRequest, CommuteRequest.status == RequestStatus.active),
-            "proposed_matches": _split(db, MatchGroup, MatchGroup.status == MatchStatus.proposed),
-            "confirmed_trips": _split(db, TripInstance, TripInstance.status.in_(
+            "active_commute_requests": _split(db, CommuteRequest, pilot_request(), CommuteRequest.status == RequestStatus.active),
+            "proposed_matches": _split(db, MatchGroup, pilot_group(), MatchGroup.status == MatchStatus.proposed),
+            "confirmed_trips": _split(db, TripInstance, pilot_trip(), TripInstance.status.in_(
                 (TripStatus.confirmed, TripStatus.in_progress, TripStatus.completed))),
-            "cancelled_trips": _split(db, TripInstance, TripInstance.status.in_(cancelled)),
-            "unassigned_trips": _split(db, TripInstance, TripInstance.status.in_(unassigned)),
+            "cancelled_trips": _split(db, TripInstance, pilot_trip(), TripInstance.status.in_(cancelled)),
+            "unassigned_trips": _split(db, TripInstance, pilot_trip(), TripInstance.status.in_(unassigned)),
         },
         "open_incidents": db.scalar(select(func.count()).select_from(SafetyIncident)
                                     .where(SafetyIncident.status != "resolved")),
@@ -58,8 +61,8 @@ def overview(_: User = Depends(admin_only), db: Session = Depends(get_db)):
 def commuters(_: User = Depends(admin_only), db: Session = Depends(get_db)):
     rows = db.scalars(select(User).where(User.role == Role.commuter).order_by(User.created_at.desc())).all()
     return [{"id": u.id, "name": u.full_name, "phone": u.phone, "email": u.email,
-             "company": u.commuter_profile.company_name if u.commuter_profile else None,
-             "city": u.commuter_profile.city if u.commuter_profile else None,
+             "company": u.commuter_profile.company_name if u.commuter_profile and u.commuter_profile.city == "Noida" else None,
+             "city": "Noida" if u.commuter_profile and u.commuter_profile.city == "Noida" else None,
              "onboarded": u.onboarding_complete, "is_demo": u.is_demo,
              "joined": u.created_at.isoformat()} for u in rows]
 
@@ -68,7 +71,7 @@ def _driver_row(db: Session, u: User) -> dict:
     p = u.driver_profile
     v = db.scalar(select(Vehicle).where(Vehicle.driver_id == p.id))
     docs = db.scalars(select(DriverDocument).where(DriverDocument.driver_id == p.id)).all()
-    return {"id": p.id, "user_id": u.id, "name": u.full_name, "phone": u.phone, "city": p.city,
+    return {"id": p.id, "user_id": u.id, "name": u.full_name, "phone": u.phone, "city": p.city if p.city == "Noida" else None,
             "licence_number": p.licence_number, "status": p.verification_status.value, "note": p.verification_note,
             "is_demo": u.is_demo, "onboarded": u.onboarding_complete,
             "vehicle": None if not v else {
@@ -91,17 +94,24 @@ def drivers(status: str | None = None, _: User = Depends(admin_only), db: Sessio
 @router.post("/drivers/{driver_id}/verification")
 def decide(driver_id: str, body: VerificationDecision, admin: User = Depends(admin_only),
            db: Session = Depends(get_db)):
+    lock_writes(db)
     p = db.get(DriverProfile, driver_id)
     if not p:
         raise HTTPException(404, "Driver not found.")
     veh = db.scalar(select(Vehicle).where(Vehicle.driver_id == p.id))
     if body.decision == "approved":
+        if p.city != "Noida":
+            raise HTTPException(409, "Driver must first select Noida service areas.")
         if not veh or not p.licence_number:
             raise HTTPException(409, "Licence and vehicle details must be submitted before approval.")
         if body.note is None and not p.user.onboarding_complete:
             raise HTTPException(409, "The driver has not finished onboarding.")
     if body.decision in ("rejected", "suspended") and not (body.note or "").strip():
         raise HTTPException(422, "Add a reason so the driver knows what to fix.")
+    if body.decision != "approved":
+        for gid in db.scalars(select(RideHold.match_group_id).where(
+                RideHold.user_id == p.user_id, RideHold.travel_date >= today_ist())).all():
+            release(db, db.get(MatchGroup, gid), "The driver is unavailable. This trip needs a new match.")
     prev = p.verification_status.value
     p.verification_status = Verification(body.decision)
     p.verification_note = body.note
@@ -123,7 +133,7 @@ def decide(driver_id: str, body: VerificationDecision, admin: User = Depends(adm
 def commute_requests(_: User = Depends(admin_only), db: Session = Depends(get_db)):
     from ..models import SavedLocation
     out = []
-    for r in db.scalars(select(CommuteRequest).order_by(CommuteRequest.created_at.desc()).limit(200)):
+    for r in db.scalars(select(CommuteRequest).where(pilot_request()).order_by(CommuteRequest.created_at.desc()).limit(200)):
         u, home, office = db.get(User, r.commuter_id), db.get(SavedLocation, r.home_location_id), \
             db.get(SavedLocation, r.office_location_id)
         out.append({"id": r.id, "created_at": r.created_at.isoformat(), "commuter": u.full_name,
@@ -139,7 +149,7 @@ def commute_requests(_: User = Depends(admin_only), db: Session = Depends(get_db
 @router.get("/trips")
 def trips(_: User = Depends(admin_only), db: Session = Depends(get_db)):
     out = []
-    for t in db.scalars(select(TripInstance).order_by(TripInstance.travel_date, TripInstance.target_time).limit(300)):
+    for t in db.scalars(select(TripInstance).where(pilot_trip()).order_by(TripInstance.travel_date, TripInstance.target_time).limit(300)):
         out.append({"id": t.id, "commuter": db.get(User, t.commuter_id).full_name, "date": t.travel_date.isoformat(),
                     "direction": t.direction.value, "time": t.target_time.strftime("%H:%M"),
                     "status": t.status.value, "matched": t.match_group_id is not None, "is_demo": t.is_demo})

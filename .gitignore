@@ -31,3 +31,13 @@ build/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local routing builds and uploaded documents
+*.osm.pbf
+*.osrm*
+*.db-*
+*.sqlite*-*
+private_documents/
+*.crt
+*.tar.gz
+*.zip
