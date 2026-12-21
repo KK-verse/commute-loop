@@ -2,7 +2,7 @@ import { earnings } from "./finance.js";
 import { groupFinder, mountFinder } from "./groups.js?v=rides-ecb5dec";
 import { sharedRide, stages, mountRideMaps } from "../shared-ride.js";
 import { api } from "../api.js";
-import { $, $$, DAYS, dayList, fmtDate, fmtTime, html, schematicMap, simBadge, toast } from "../ui.js";
+import { $, $$, cancelRideDialog, DAYS, dayList, fmtDate, fmtTime, html, schematicMap, simBadge, toast } from "../ui.js";
 
 export const driverNav = [
   { href: "/driver", label: "Dashboard", icon: "home", primary: true },
@@ -22,17 +22,35 @@ const gate = (d) => d.verification_status === "approved" ? "" : html`<div class=
   <div>${d.verification_note || "You'll receive ride requests once an admin approves your licence, vehicle papers and insurance."}</div>${d.verification_status !== "suspended" ? html`<a class="link" href="/driver/documents" data-link>Upload or check documents</a>` : ""}</div></div>`;
 
 const assignCard = (a, actions) => html`<div class="card stack" data-a="${a.id}"><div class="row spread wrap"><div><h3>${a.date ? fmtDate(a.date, { weekday: "long", day: "numeric", month: "long" }) : "Date to be set"}</h3><div class="muted">${a.direction === "morning" ? "Morning to the office" : "Evening home"}, ${a.passenger_count} passenger${a.passenger_count === 1 ? "" : "s"}${a.expected_duration_min ? `, about ${a.expected_duration_min} min${a.route_is_simulated ? " (simulated)" : ""}` : ""}</div></div><div class="row">${a.shared ? html`<span class="badge">${stages[a.shared.status]}</span>` : a.is_demo ? simBadge() : ""}<span class="badge ${a.status === "accepted" ? "green" : "orange"}">${a.status === "accepted" ? "Accepted" : "Waiting for you"}</span></div></div>
-  <ol class="route">${a.passengers.map((p) => html`<li><span class="dot ${p.order === 1 ? "start" : ""}"></span><div><div class="t">${p.name}</div></div><div class="t">${fmtTime(p.pickup_time)}</div></li>`)}</ol>${actions ? html`<div class="row wrap"><button class="btn" data-r="accept">Accept</button><button class="btn danger" data-r="reject">Decline</button></div>` : ""}</div>`;
+  <ol class="route">${a.passengers.map((p) => html`<li><span class="dot ${p.order === 1 ? "start" : ""}"></span><div><div class="t">${p.name}</div></div><div class="t">${fmtTime(p.pickup_time)}</div></li>`)}</ol>${a.can_cancel && a.shared ? html`<button class="btn danger" data-cancel="${a.match_group_id}">Cancel Ride</button>` : ""}${actions ? html`<div class="row wrap"><button class="btn" data-r="accept">Accept</button><button class="btn danger" data-r="reject">Decline</button></div>` : ""}</div>`;
 
 const respondMount = (host, rerender) => $$("[data-r]", host).forEach((b) => b.addEventListener("click", async () => {
   try { await api(`/driver/assignments/${b.closest("[data-a]").dataset.a}/${b.dataset.r}`, { method: "POST" }); toast(b.dataset.r === "accept" ? "Accepted." : "Declined."); rerender(); } catch (e) { toast(e.message, true); }
 }));
 
+function cancellationControls(host, rerender) {
+  const click = async e => {
+    const button = e.target.closest("[data-cancel]");
+    if (!button || button.disabled) return;
+    button.disabled=true;
+    try {
+      const reason = await cancelRideDialog();
+      if (!reason) return;
+      await api("/driver/groups/"+button.dataset.cancel+"/withdraw",{method:"POST",body:{reason}});
+      toast("Ride cancelled. Passengers are back in matching.");
+      rerender();
+    } catch (error) { toast(error.message,true); }
+    finally {button.disabled=false;}
+  };
+  host.addEventListener("click",click);
+  return ()=>host.removeEventListener("click",click);
+}
+
 async function dashboard(me, config) {
   const d = await api("/driver/dashboard");
   return { title: "Dashboard", html: html`${head(`Hello, ${me.full_name.split(" ")[0]}`, "Your assignments and availability at a glance.")}${gate(d)}
     ${d.can_receive_assignments ? groupFinder(d,config,me.is_demo) : ""}
-    <div id="driver-summary">${summary(d)}</div>`, mount: host => {
+    <div id="driver-summary">${summary(d)}</div>`, mount: (host,rerender) => {
       const finder = $(".group-finder",host);
       let revision = 0;
       finder?.addEventListener("recheck", async () => {
@@ -42,7 +60,9 @@ async function dashboard(me, config) {
           if (finder.isConnected && current === revision) $("#driver-summary",host).innerHTML = summary(fresh).s;
         } catch { toast("Could not refresh assignments. Check your connection."); }
       });
-      return mountFinder(host,config);
+      const cleanup = mountFinder(host,config);
+      const stop = cancellationControls(host,()=>finder ? finder.dispatchEvent(new Event("recheck")) : rerender());
+      return ()=>{cleanup?.();stop();};
     }};
 }
 
@@ -76,7 +96,7 @@ async function requests() {
 async function trips() {
   const d = await api("/driver/dashboard");
   const all = [...d.today, ...d.upcoming];
-  return { title: "Assigned Trips", html: html`${head("Assigned Trips", "Trips you've accepted.")}${gate(d)}${all.length ? html`<div class="stack">${all.map((a) => assignCard(a))}</div>` : html`<div class="card empty"><h3>No assigned trips yet</h3><p>Accepted rides show up here with the pickup order.</p></div>`}` };
+  return { title: "Assigned Trips", html: html`${head("Assigned Trips", "Trips you've accepted.")}${gate(d)}${all.length ? html`<div class="stack">${all.map((a) => assignCard(a))}</div>` : html`<div class="card empty"><h3>No assigned trips yet</h3><p>Accepted rides show up here with the pickup order.</p></div>`}`, mount:cancellationControls };
 }
 
 async function route(me,config) {

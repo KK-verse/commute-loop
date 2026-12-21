@@ -28,6 +28,7 @@ class Command(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["ready", "start", "navigate", "arrive", "board", "pickup", "dropoff", "no_show",
                     "cancel_seat", "cancel", "interrupt", "complete", "pause", "resume", "speed", "reset"]
+    reason: str = Field(default="Driver unavailable", min_length=1, max_length=250, pattern=r"\S")
     version: int = Field(ge=0, strict=True)
     mode: Literal["simulation", "gps"] | None = None
     speed: Literal[1, 10, 30, 60, 120] = 30
@@ -48,7 +49,9 @@ def check(ok, message="Ride state changed. Refresh and check the next stop."):
 
 def groups(u, demo):
     q = select(MatchGroup).where(MatchGroup.engine_version == POOL_VERSION,
-                                  MatchGroup.status == MatchStatus.confirmed)
+        (MatchGroup.status == MatchStatus.confirmed) |
+        ((MatchGroup.status == MatchStatus.cancelled) & MatchGroup.id.in_(
+            select(RideExecution.id).where(RideExecution.phase == "cancelled"))))
     if u.role == Role.admin:
         return q.where(MatchGroup.is_demo == demo)
     q = q.where(MatchGroup.is_demo == u.is_demo)
@@ -136,7 +139,7 @@ def advance(run, s, slot):
     run.phase = "at_stop" if s["index"] < len(slot["stops"]) else "finish"
 
 
-def terminate(db, g, run, reason=None):
+def terminate(db, g, run, reason=None, *, rematch=False):
     s = deepcopy(run.state)
     rows = trips(db,g)
     now = time()
@@ -156,6 +159,8 @@ def terminate(db, g, run, reason=None):
     a.completed_at = datetime.now(timezone.utc)
     if not delivered:
         a.status = AssignmentStatus.cancelled
+    if rematch:
+        return  # The release transaction sends one cancellation notice per passenger.
     for t in rows.values():
         notify(db,t.commuter_id,"Ride "+run.phase,"Open Live trips for your final passenger status.", "trip")
 
@@ -191,13 +196,12 @@ def transition(db,g,run,cmd,rows,uid):
     tid = stop["trip"] if stop else None
     passenger = s["passengers"].get(tid)
     simulated = run.mode == "simulation"
-    if action in ("cancel","interrupt","complete"):
-        check((action == "cancel" and not s["started"]) or
-              (action == "interrupt" and s["started"]) or (action == "complete" and run.phase == "finish"))
+    if action in ("interrupt","complete"):
+        check((action == "interrupt" and s["started"]) or (action == "complete" and run.phase == "finish"))
         if action == "complete":
             check(not onboard(s) and all(p["status"] in ("delivered","cancelled","no_show")
                                        for p in s["passengers"].values()))
-        terminate(db,g,run,{"cancel":"driver unavailable","interrupt":"journey interrupted"}.get(action))
+        terminate(db,g,run,"journey interrupted" if action == "interrupt" else None)
         return
     if action == "ready":
         check(run.version == 0)
@@ -273,7 +277,12 @@ def act(gid:str, body:Command, user=Depends(current_user), db=Depends(get_db)):
     rows = trips(db,g)
     run = db.get(RideExecution,gid) or begin(db,g,rows,body)
     check(run.version == body.version and run.phase not in END)
-    if body.action not in ("cancel","interrupt"):
+    if body.action == "cancel":
+        from ..reservations import cancel_ride
+        cancel_ride(db, g, user, body.reason.strip(), run)
+        db.commit()
+        return {"phase":run.phase,"version":run.version}
+    if body.action != "interrupt":
         validate(db,g,rows)
     transition(db,g,run,body,rows,user.id)
     db.commit()
@@ -318,7 +327,7 @@ def detail(gid:str, response:Response, demo:bool=False, user=Depends(current_use
     response.headers["Cache-Control"] = "private, no-store"
     g = access(db,user,gid,demo)
     rows = trips(db,g)
-    if user.role == Role.commuter and not any(t.commuter_id == user.id for t in rows.values()):
+    if g.status != MatchStatus.cancelled and user.role == Role.commuter and not any(t.commuter_id == user.id for t in rows.values()):
         raise HTTPException(404,"Ride not available.")
     run = db.get(RideExecution,gid)
     s = run.state if run else initial(g)

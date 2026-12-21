@@ -153,7 +153,10 @@ def _assignment_dto(db: Session, a: DriverAssignment) -> dict:
     parts = db.scalars(select(MatchParticipant).where(MatchParticipant.match_group_id == g.id)
                        .order_by(MatchParticipant.pickup_order)).all()
     route = db.scalar(select(Route).where(Route.match_group_id == g.id))
-    return {"id": a.id, "status": a.status.value, "match_group_id": g.id,
+    run = db.get(RideExecution, g.id)
+    return {"can_cancel": bool(g.travel_date and g.travel_date >= today_ist() and not a.started_at
+                              and a.status == AssignmentStatus.accepted and (not run or run.phase == "ready")),
+            "id": a.id, "status": a.status.value, "match_group_id": g.id,
             "date": g.travel_date.isoformat() if g.travel_date else None, "direction": g.direction.value,
             "passenger_count": len(parts), "is_demo": g.is_demo,
             "expected_duration_min": round(route.total_duration_s / 60) if route and route.total_duration_s else None,

@@ -6,7 +6,10 @@ from . import config
 _is_sqlite = config.DATABASE_URL.startswith("sqlite")
 engine = create_engine(
     config.DATABASE_URL,
-    connect_args={"check_same_thread": False} if _is_sqlite else {},
+    connect_args={"check_same_thread": False} if _is_sqlite else {
+        "connect_timeout": 5, "keepalives_idle": 30, "keepalives_interval": 5, "keepalives_count": 3,
+    },
+    **({} if _is_sqlite else dict(pool_timeout=5, pool_recycle=240, pool_use_lifo=True)),
     pool_pre_ping=not _is_sqlite,
     hide_parameters=config.HOSTED,
 )

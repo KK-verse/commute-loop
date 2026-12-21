@@ -43,18 +43,22 @@ async function home(me,config) {
       <div style="margin-top:18px">${t.driver ? html`<div class="row"><span class="badge green">${t.status==="CONFIRMED" ? "Assigned driver" : "Suggested driver"}</span><strong>${t.driver.name}</strong>${t.vehicle ? html`<span class="muted">${t.vehicle.category}${t.vehicle.model ? ", " + t.vehicle.model : ""}, ${t.vehicle.registration}</span>` : ""}</div>`
         : t.under_review ? html`<p class="muted">A match has been found and is waiting for an admin to review it. You'll be asked to accept or decline before anything is confirmed.</p>`
         : html`<p class="muted">No driver is assigned to this trip yet. We'll tell you when a match is proposed. Nothing is confirmed until you and the driver both accept.</p>`}</div>
-      ${d.pending_proposal ? html`<div class="notice green" style="margin-top:16px"><span>A ride is waiting for your answer.</span><a class="link" href="/app/match" data-link>Review it</a></div>` : ""}</div>`
+      ${d.pending_proposal && !d.invitations?.length ? html`<div class="notice green" style="margin-top:16px"><span>A ride is waiting for your answer.</span><a class="link" href="/app/match" data-link>Review it</a></div>` : ""}</div>`
     : html`<div class="card empty"><h3>No upcoming trips</h3><p>Your recurring plan has no travel days in the next two weeks.</p><a class="btn" href="/app/schedule" data-link>Review my schedule</a></div>`;
   return { title: "Home", html: html`${head(`Hello, ${me.full_name.split(" ")[0]}`, "Here's your next commute and this week's plan.")}
     <div class="row wrap" style="margin-bottom:18px"><a class="btn" href="/app/book" data-link>Book a commute</a><a class="btn ghost" href="/app/commute" data-link>View my commute</a></div>
     <div class="stack">
+    ${d.invitations?.length && !d.shared_group ? html`<a class="link" href="/app/match" data-link>Review shared rides</a>` : ""}
+    ${(d.invitations || []).map(invitation)}
+    ${(d.reviews || []).map(when=>html`<div class="notice">Awaiting administrator approval for ${when}. Accept or decline here after review.</div>`)}
+    ${d.last_cancellation ? html`<p class="ride-note">Last cancellation (${new Date(d.last_cancellation.at).toLocaleString()}): ${d.last_cancellation.body}</p>` : ""}
     ${d.shared_group ? html`<article class="card stack">
       <div class="row spread wrap"><strong>${d.shared_group.status==="confirmed" ? "Assigned driver" : "Suggested driver"} · ${d.shared_group.driver}</strong>
       <a class="link" href="/app/match" data-link>Review shared rides</a></div>
-      ${sharedRide(d.shared_group,d.shared_group.my_trip)}</article>` : d.review_date ? html`<div class="notice">Shared ride for ${fmtDate(d.review_date)} is awaiting admin review.</div>` : ""}
+      ${sharedRide(d.shared_group,d.shared_group.my_trip)}</article>` : ""}
     ${trip}
     <div class="card"><div class="row spread" style="margin-bottom:14px"><h3>This week</h3><a class="link small" href="/app/schedule" data-link>Manage schedule</a></div>${weekStrip(d.week)}</div>
-    <details class="small muted"><summary style="cursor:pointer">Where these numbers come from</summary><p style="margin-top:8px">Next trip and week: ${d.data_sources.next_trip}. Driver, pickup times and fare: ${d.data_sources.driver_and_fare}. Fares marked simulated use an assumed tariff, not a live quote.</p></details></div>`, mount:host=>mountRideMaps(host,[d.shared_group],config.tiles) };
+    <details class="small muted"><summary style="cursor:pointer">Where these numbers come from</summary><p style="margin-top:8px">Next trip and week: ${d.data_sources.next_trip}. Driver, pickup times and fare: ${d.data_sources.driver_and_fare}. Fares marked simulated use an assumed tariff, not a live quote.</p></details></div>`, mount:(host,rerender)=>mountInvitations(host,rerender,d.invitations || [],config,d.shared_group) };
 }
 
 /* ------------------------------------------------------------------ My Commute */
@@ -65,17 +69,22 @@ async function match(me,config) {
   const [props, dash] = await Promise.all([api("/commuter/proposals"), api("/commuter/dashboard")]);
   if (!props.length) {
     return { title: "Find a Match", html: html`${head("Find a Match", "Proposed rides appear here for you to accept or decline.")}
-      <div class="card empty"><h3>No ride proposed yet</h3><p>${dash.review_date || dash.next_trip?.under_review ? "A match is being reviewed by our team. You'll get a notification when it's ready." : "We're looking for riders and a verified driver whose routes and times fit yours. We won't confirm anything you haven't accepted."}</p><a class="btn ghost" href="/app/commute" data-link>Check my commute details</a></div>` };
+      <div class="card empty"><h3>No ride proposed yet</h3><p>${dash.review_date || dash.next_trip?.under_review ? "Awaiting administrator approval. You'll get a notification when it's ready." : "We're looking for riders and a verified driver whose routes and times fit yours. We won't confirm anything you haven't accepted."}</p><a class="btn ghost" href="/app/commute" data-link>Check my commute details</a></div>` };
   }
-  const cards = props.map((g) => {
+  const cards = props.map(invitation);
+  return { title: "Find a Match", html: html`${head("Find a Match", "Review your route and timings. Nothing is confirmed until everyone accepts.")}<div class="stack">${cards}</div>`,
+    mount: (host, rerender) => mountInvitations(host,rerender,props,config) };
+}
+
+function invitation(g) {
     const mine = g.participants.find((x) => x.commuter_id === g.you);
     const pending = mine && mine.response === "pending" && g.status === "approved";
     if (g.shared) return html`<article class="card stack" data-g="${g.id}">
       <div class="row spread wrap"><strong>${g.status==="confirmed" ? "Assigned driver" : "Suggested driver"} · ${g.driver.name}</strong>
       <span class="muted">${g.vehicle.model} · ${g.vehicle.registration}</span></div>
-      ${sharedRide(g.shared,g.my_trip)}
-      ${pending ? html`<div class="row wrap"><button class="btn" data-a="1">${g.shared.revisions?.[g.my_trip] ? "Accept revised terms" : "Accept this ride"}</button><button class="btn danger" data-a="0">Decline</button></div>` :
-      html`<span class="badge green">You accepted</span>`}</article>`;
+      ${g.expired ? html`<strong>Invitation expired</strong>` : pending ? html`<strong>Administrator approved. Your response is needed.</strong>` : ""}
+      ${sharedRide(g.shared,g.my_trip,g.expired ? "" : pending ? html`<div class="row wrap"><button class="btn" data-a="1">${g.shared.revisions?.[g.my_trip] ? "Accept Ride with revised terms" : "Accept Ride"}</button><button class="btn danger" data-a="0">Decline Ride</button></div>` :
+      html`<span class="badge green">You accepted</span>`)}</article>`;
     return html`<article class="card stack" data-g="${g.id}">
       <div class="row spread wrap"><div><h3>${fmtDate(g.date, { weekday: "long", day: "numeric", month: "long" })}</h3><div class="muted">${g.direction === "morning" ? "Morning ride to the office" : "Evening ride home"}</div></div>
         <div class="row">${g.status === "confirmed" ? html`<span class="badge green">Confirmed</span>` : html`<span class="badge orange">Waiting for answers</span>`}${g.is_demo ? simBadge() : ""}</div></div>
@@ -85,17 +94,21 @@ async function match(me,config) {
         <div class="stat"><div class="v">${inr(mine?.fare_inr)}</div><div class="l">Your share${mine?.distance_km ? ` (${mine.distance_km} km)` : ""}</div>${mine?.fare_is_simulated ? html`<div class="s">Simulated tariff</div>` : ""}</div>
         <div class="stat"><div class="v">${inr(mine?.saving_inr)}</div><div class="l">Saving vs riding alone</div>${mine?.fare_is_simulated ? html`<div class="s">Estimate</div>` : ""}</div></div>
       <p class="small muted">Fellow riders: ${g.participants.filter((x) => x.commuter_id !== g.you).map((x) => x.name).join(", ") || "none"}. The driver has ${g.driver_response === "accepted" ? "accepted" : "not yet accepted"}.</p>
-      ${pending ? html`<div class="row wrap"><button class="btn" data-a="1">Accept this ride</button><button class="btn danger" data-a="0">Decline</button></div>` : mine ? html`<p class="badge ${mine.response === "accepted" ? "green" : ""}">You ${mine.response === "accepted" ? "accepted" : "haven't answered"}</p>` : ""}</article>`;
-  });
-  return { title: "Find a Match", html: html`${head("Find a Match", "Review your route and timings. Nothing is confirmed until everyone accepts.")}<div class="stack">${cards}</div>`,
-    mount: (host, rerender) => { const dispose = mountRideMaps(host,props.map(g=>g.shared),config.tiles);
+      ${g.expired ? "" : pending ? html`<div class="row wrap"><button class="btn" data-a="1">Accept Ride</button><button class="btn danger" data-a="0">Decline Ride</button></div>` : mine ? html`<p class="badge ${mine.response === "accepted" ? "green" : ""}">You ${mine.response === "accepted" ? "accepted" : "haven't answered"}</p>` : ""}</article>`;
+  }
+
+function mountInvitations(host,rerender,props,config,confirmed=null) {
+  const dispose = mountRideMaps(host,[...props.map(g=>g.shared),confirmed],config.tiles);
       $$("[data-a]", host).forEach((b) => b.addEventListener("click", async () => {
       const gid = b.closest("[data-g]").dataset.g, accept = b.dataset.a === "1";
       if (!accept && !(await confirmDialog({ title: "Decline this ride?", body: "We'll keep looking for another match for this trip.", confirmText: "Decline", danger: true }))) return;
       const proposal = props.find(g=>g.id===gid);
       const revised = accept && proposal.shared?.revisions?.[proposal.my_trip];
-      try { const r = await api(`/commuter/proposals/${gid}/respond`, { method: "POST", body: { accept, revised_fingerprint: revised ? proposal.shared.fingerprint : undefined } }); toast(accept ? (r.group_status === "confirmed" ? "Ride confirmed." : "Accepted. Waiting for the others.") : "Declined."); rerender(); } catch (e) { toast(e.message, true); }
-    })); return dispose; } };
+      const buttons = $$("button[data-a]",b.closest("[data-g]"));
+      buttons.forEach(x=>x.disabled=true);
+      try { const r = await api(`/commuter/proposals/${gid}/respond`, { method: "POST", body: { accept, revised_fingerprint: revised ? proposal.shared.fingerprint : undefined } }); toast(accept ? (r.group_status === "confirmed" ? "Ride confirmed." : "Accepted. Waiting for the others.") : "Declined."); rerender(); } catch (e) { toast(e.message, true); rerender(); }
+    }));
+  return dispose;
 }
 
 /* ------------------------------------------------------------------ Trips */

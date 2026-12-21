@@ -301,16 +301,16 @@ def reserve(db, user, data, option, selected, vehicle):
     return group
 
 
+class Cancellation(BaseModel):
+    reason: str = Field(default="Driver unavailable", min_length=1, max_length=250, pattern=r"\S")
+
+
 @router.post("/{gid}/withdraw")
-def withdraw(gid: str, user=Depends(driver_only), db=Depends(get_db)):
-    lock_writes(db)
-    g = db.get(MatchGroup, gid)
-    if (not g or g.driver_id != user.driver_profile.id or g.engine_version != POOL_VERSION
-            or g.travel_date < today_ist() or g.status not in (MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)):
-        raise HTTPException(409, "This ride cannot be withdrawn.")
+def withdraw(gid: str, body: Cancellation | None = None, user=Depends(driver_only), db=Depends(get_db)):
     from ..models import RideExecution
-    if db.get(RideExecution, gid):
-        raise HTTPException(409, "Use the live trip controls for a started ride.")
-    release(db, g, "The driver withdrew. Your trip is open for matching again.")
+    from ..reservations import cancel_ride
+    lock_writes(db)
+    cancel_ride(db, db.get(MatchGroup, gid), user, body.reason.strip() if body else "Driver unavailable",
+                db.get(RideExecution, gid))
     db.commit()
     return {"ok": True}

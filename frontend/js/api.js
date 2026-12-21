@@ -32,6 +32,9 @@ export async function api(path, { method = "GET", body, form, signal } = {}) {
   let data = null;
   try { data = await res.json(); } catch {}
   if (token !== session.token) throw new ApiError("Account changed. Please retry.", 409);
+  if ([502,503,504].includes(res.status) || (res.ok && data === null && res.status !== 204 && res.headers.get("content-type")?.includes("text/html"))) {
+    throw new ApiError("CommuteLoop is temporarily unavailable. Please wait a moment and check the current status before retrying.",503);
+  }
   if (!res.ok) {
     if (res.status === 401 && session.token) { session.clear(); onUnauthorized(); }
     let msg = (data && data.detail) || "Something went wrong. Try again.";

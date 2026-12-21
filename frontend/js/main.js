@@ -33,7 +33,7 @@ document.addEventListener("click", (e) => {
   closeSheet();
   go(a.getAttribute("href"));
 });
-window.addEventListener("popstate", render);
+window.addEventListener("popstate", () => render());
 
 function closeSheet() { document.querySelector(".sheet-back[data-nav]")?.remove(); }
 
@@ -87,7 +87,7 @@ function match(table, path) {
 }
 
 const livePages = new Set(["/app/fares","/driver/earnings","/admin/reports","/driver","/driver/trips","/driver/route","/driver/requests",
-  "/admin","/admin/requests","/admin/matches","/admin/trips","/admin/drivers","/admin/commuters",
+  "/admin","/admin/reassignment","/admin/requests","/admin/matches","/admin/trips","/admin/drivers","/admin/commuters",
   "/app","/app/match","/app/trips"]);
 function watchPage(initial, generation) {
   let timer, controller;
@@ -128,7 +128,7 @@ function watchPage(initial, generation) {
 let renderToken = 0;
 let disposeLanding = null;
 let disposeRoute = null;
-async function render() {
+async function render(retry=0) {
   disposeLanding?.();
   disposeLanding = null;
   disposeRoute?.();
@@ -169,7 +169,8 @@ async function render() {
   let me;
   try { me = await api("/auth/me"); }
   catch (e) {
-    if (my === renderToken) app.innerHTML = html`<main class="page"><p role="alert">${e.message}</p><a href="/">Retry</a></main>`.s;
+    if (my === renderToken) app.innerHTML = html`<main class="page"><p role="alert">${e.message}</p><a href="${path}">Retry</a></main>`.s;
+    if (e.status===503 && retry<6) setTimeout(()=>{ if (my===renderToken) render(retry+1); },5000);
     return;
   }
   if (my !== renderToken) return;
@@ -213,7 +214,7 @@ async function render() {
   } catch (e) {
     if (my !== renderToken) return;
     $("#main").innerHTML = html`<div class="notice red">${e.message}</div><p style="margin-top:16px"><button class="btn ghost sm" id="retry">Try again</button></p>`.s;
-    $("#retry")?.addEventListener("click", render);
+    $("#retry")?.addEventListener("click", () => render());
   }
 }
 
@@ -226,7 +227,18 @@ function wire(role, path) {
 const notFound = () => html`<div class="wrap" style="padding:80px 24px;text-align:center">${logo()}<h1 style="margin-top:36px">We can't find that page</h1><p class="muted" style="margin:12px 0 24px">The link may be old or mistyped.</p><a class="btn" href="/" data-link>Go to the home page</a></div>`;
 
 (async () => {
-  try { Object.assign(config, await api("/config")); } catch {}
-  if ("serviceWorker" in navigator) { /* PWA install support arrives with the mobile phase */ }
+  for (let attempt=0; ; attempt++) {
+    try { Object.assign(config, await api("/config")); break; }
+    catch (e) {
+      const retry = attempt<6 && (e.status===503 || e.status===0);
+      app.innerHTML = html`<main class="page" role="status">${e.message}
+        ${retry ? "Reconnecting…" : html`<a href="">Retry</a>`}</main>`.s;
+      if (!retry) return;
+      await new Promise(resolve=>setTimeout(resolve,5000));
+    }
+  }
+  if (config.cloud_demo && "serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/recovery.js", {updateViaCache:"none"}).catch(()=>{});
+  }
   render();
 })();

@@ -1,5 +1,5 @@
 """Review flow for simulated proposals and driver-selected road groups."""
-from datetime import date
+from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..pilot import pilot_group, POOL_VERSION
-from ..reservations import lock_writes, release, shared_dto, verify_hold
+from ..reservations import IST, lock_writes, release, shared_dto, verify_hold
 from ..models import (AssignmentStatus, DriverAssignment, DriverProfile, FareCalculation, MatchGroup,
                       MatchParticipant, MatchStatus, Role, Route, RouteStop, TripInstance, TripStatus, User, Vehicle)
 from ..security import require_role
@@ -34,8 +34,11 @@ def _group_dto(db: Session, g: MatchGroup, viewer_id: str | None = None) -> dict
     if viewer_id and g.engine_version == POOL_VERSION:
         parts = [p for p in parts if p.commuter_id == viewer_id]
         stops = [s for s in stops if s.commuter_id == viewer_id]
+    expired = (g.status == MatchStatus.approved and g.engine_version == POOL_VERSION and
+               datetime.combine(g.travel_date, time.min, IST) +
+               timedelta(seconds=g.constraint_results["shared"]["start_s"]) <= datetime.now(IST))
     return {
-        "id": g.id, "status": g.status.value, "date": g.travel_date.isoformat() if g.travel_date else None,
+        "expired": expired, "id": g.id, "status": g.status.value, "date": g.travel_date.isoformat() if g.travel_date else None,
         "direction": g.direction.value, "is_demo": g.is_demo, "score": g.score, "score_components": g.score_components,
         "explanation": g.explanation, "capacity_used": g.capacity_used,
         "capacity": veh.permitted_passenger_capacity if veh else None,
@@ -93,7 +96,7 @@ def respond(group_id: str, body: Respond, user: User = Depends(require_role(Role
                                                     MatchParticipant.commuter_id == user.id))
     if not g or not part or g.status != MatchStatus.approved:
         raise HTTPException(404, "This proposal is not open for a response.")
-    if part.response != "pending" and g.engine_version == POOL_VERSION:
+    if part.response != "pending":
         raise HTTPException(409, "You already answered this proposal.")
     if body.accept:
         if g.engine_version == POOL_VERSION:
@@ -142,7 +145,7 @@ def decide(group_id: str, body: Decision, admin: User = Depends(require_role(Rol
         verify_hold(db, g)
         g.status = MatchStatus.approved
         for p in db.scalars(select(MatchParticipant).where(MatchParticipant.match_group_id == g.id)):
-            notify(db, p.commuter_id, "A ride is proposed for you", "Open Find a Match to review the pickup order "
+            notify(db, p.commuter_id, "A ride is proposed for you", "Open Home to review the pickup order "
                    "and times, then accept or decline.", "match")
         if assignment and assignment.status == AssignmentStatus.offered:
             notify(db, drv.user_id, "New ride request", "Review the pickup sequence under Ride Requests.", "match")

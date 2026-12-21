@@ -65,11 +65,45 @@ def release(db, group, reason):
             from .routers.execution import terminate
             terminate(db, group, run, "driver unavailable")
         return
-    group.status = MatchStatus.cancelled
-    db.execute(delete(RideHold).where(RideHold.match_group_id == group.id))
     assignment = db.scalar(select(DriverAssignment).where(DriverAssignment.match_group_id == group.id))
+    _release_assignment(db, group, assignment, reason)
+
+
+def _release_assignment(db, group, assignment, message, *, driver_cancel=False):
+    group.status = MatchStatus.cancelled
     assignment.status = AssignmentStatus.cancelled
-    release_group_trips(db, group, reason)
+    db.execute(delete(RideHold).where(RideHold.match_group_id == group.id))
+    release_group_trips(db, group, message, driver_cancel=driver_cancel)
+
+
+def cancel_ride(db, group, driver, reason, run=None):
+    """Both driver endpoints call under lock_writes, before committing."""
+    from .models import CancellationRecord, Role
+    from .services import notify
+    if (not group or group.engine_version != POOL_VERSION or group.driver_id != driver.driver_profile.id
+            or group.is_demo != driver.is_demo or group.travel_date < today_ist()
+            or group.status not in (MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)
+            or (run and (run.phase != "ready" or run.state["started"]))):
+        raise HTTPException(409, "Only an unstarted, scheduled ride can be cancelled.")
+    assignment = db.scalar(select(DriverAssignment).where(
+        DriverAssignment.match_group_id == group.id, DriverAssignment.driver_id == group.driver_id))
+    rows = db.scalars(select(TripInstance).where(TripInstance.match_group_id == group.id)).all()
+    if (not assignment or assignment.status != AssignmentStatus.accepted or assignment.started_at
+            or assignment.completed_at or {t.id for t in rows} != set(group.constraint_results["shared"]["trips"])
+            or any(t.status not in (TripStatus.proposed, TripStatus.confirmed) or t.travel_date != group.travel_date
+                   or t.direction != group.direction for t in rows)):
+        raise HTTPException(409, "This assignment has changed. Check its current status.")
+    if run:
+        from .routers.execution import terminate
+        terminate(db, group, run, "driver unavailable", rematch=True)
+        run.state = dict(run.state, owners={t.commuter_id:t.id for t in rows})
+    when = f"{group.travel_date} ({group.direction.value})"
+    _release_assignment(db, group, assignment, f"Driver cancelled {when}. The trip returned to matching.",
+                        driver_cancel=True)
+    db.add(CancellationRecord(match_group_id=group.id, cancelled_by=driver.id, cancelled_by_role=Role.driver,
+                              reason=reason, kind="driver_cancel"))
+    for uid in db.scalars(select(User.id).where(User.role == Role.admin, User.is_active.is_(True))):
+        notify(db, uid, "Driver cancelled a ride", f"{when} / {'Demo' if group.is_demo else 'Regular'}. Review the dated ride under Reassignment.", "driver_cancel")
 
 
 def verify_hold(db, group):

@@ -60,8 +60,55 @@ def api(actor, path, body=None):
 def act(action, actor=None, **kw):
     return api(actor or driver, ride+"/actions", dict(action=action, version=api(driver,ride)["version"],**kw))
 
+import time as clock
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
+
+
+def wait_ready():
+    for _ in range(120):
+        if c.get("/api/ready").status_code == 200:
+            return
+        clock.sleep(.1)
+    raise AssertionError("Readiness did not recover")
+
+
+def unavailable(*args):
+    raise OperationalError("fixture", {}, Exception("test outage"))
+
+
+engine.dispose()
+event.listen(engine, "do_connect", unavailable)
 with TestClient(app) as c:
-    for path in ("/driver", "/js/main.js", "/js/views/driver.js", "/js/views/groups.js"):
+    assert c.get("/api/health").status_code == 200
+    assert c.get("/api/ready").status_code == 503
+    assert c.get("/api/admin/overview").status_code == 503
+    event.remove(engine, "do_connect", unavailable)
+    wait_ready()
+    # Force a stale pooled connection in this disposable cluster.
+    with engine.connect() as conn:
+        pid = conn.scalar(text("select pg_backend_pid()"))
+    with probe.connect() as killer:
+        assert killer.scalar(text("select pg_terminate_backend(:pid)"), {"pid":pid})
+    wait_ready()
+    session = login("admin")
+    engine.dispose()
+    event.listen(engine, "do_connect", unavailable)
+    assert c.get("/api/ready").status_code == 503
+    assert c.get("/api/health").is_success
+    outage = c.get("/api/admin/overview", headers=session)
+    assert outage.status_code == 503 and outage.headers["retry-after"] == "5"
+    event.remove(engine, "do_connect", unavailable)
+    wait_ready()
+    assert c.get("/api/admin/overview", headers=session).is_success
+    router = config.ROUTING_URL
+    config.ROUTING_URL = "http://127.0.0.1:1"
+    assert c.get("/api/ready").status_code == 503
+    assert c.get("/api/health").is_success
+    config.ROUTING_URL = router
+    wait_ready()
+    print("PASS startup outage, stale connection, runtime outage, router outage and recovery")
+    for path in ("/driver", "/recovery.js", "/js/main.js", "/js/views/driver.js", "/js/views/groups.js"):
         response = c.get(path)
         assert response.is_success and response.headers["cache-control"] == "no-cache"
     assert api({}, "ready")["status"]=="ready"
@@ -130,6 +177,7 @@ with TestClient(app) as c:
     assert run_once()==0
 engine.dispose()
 with TestClient(app) as c:
+    wait_ready()
     assert api(driver,ride)["phase"]=="completed"
     assert api(driver,"driver/dashboard")["reserved"][0]["status"]=="completed"
     latest = api(driver,"driver/groups/search",later)
@@ -147,3 +195,26 @@ with TestClient(app) as c:
             print(query,db.scalar(text(query)))
         assert not db.execute(text("select plan_id, travel_date from trip_instances group by 1,2 having count(*)>1")).first()
     print("PASS invitation isolation, road matching, consent, simulation, PostgreSQL persistence and fare totals")
+    from concurrent.futures import ThreadPoolExecutor
+    option = latest["options"][0]
+    second = api(driver,"driver/groups/accept",dict(**later,trips=option["trips"],fingerprint=option["fingerprint"]))["group_id"]
+    api(admin,"admin/matches/"+second+"/decision",{"decision":"approve"})
+    actor = login(option["riders"][0]["name"].split()[0])
+    def race(cancel):
+        if cancel:
+            return c.post("/api/driver/groups/"+second+"/withdraw",headers=driver,json={"reason":"Fixture"}).status_code
+        return c.post("/api/commuter/proposals/"+second+"/respond",headers=actor,json={"accept":True}).status_code
+    with ThreadPoolExecutor(2) as pool:
+        cancel, accept = pool.map(race, (True,False))
+    assert cancel==200 and accept in (200,404)
+    assert race(True)==409 and race(False)==404
+    assert api(admin,"admin/overview")["latest_driver_cancellation"]
+    assert api(driver,"driver/groups/search",later)["options"]
+    assert len(api(driver,"driver/earnings"))==1
+engine.dispose()
+with TestClient(app) as c:
+    wait_ready()
+    assert api(admin,"admin/driver-cancellations")[0]["group"] == second
+    assert api(driver,ride)["phase"]=="completed"
+    assert not api(actor,"commuter/dashboard")["invitations"]
+    print("PASS PostgreSQL cancel/accept race, rematching and history across restart")

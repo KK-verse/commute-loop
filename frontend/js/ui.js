@@ -115,17 +115,27 @@ export function schematicMap(stops, { height = 300, caption = "Schematic, not a 
       ${dots}</svg></div>`);
 }
 
-export function confirmDialog({ title, body, confirmText = "Confirm", danger = false }) {
+export function cancelRideDialog() {
+  return confirmDialog({title:"Cancel Ride?", body:"Only this dated ride will be cancelled. Passengers and the administrator will be notified. Seats will be released for matching and replacement rides require fresh approvals. Recurring plans stay active.",
+    confirmText:"Cancel Ride", danger:true, reason:true});
+}
+
+export function confirmDialog({ title, body, confirmText = "Confirm", danger = false, reason = false }) {
   return new Promise((resolve) => {
     const back = document.createElement("div");
     back.className = "sheet-back";
     back.style.alignItems = "center"; back.style.justifyContent = "center";
     back.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="dlg-t" style="max-width:420px;width:calc(100% - 32px)">
       <h3 id="dlg-t">${esc(title)}</h3><p class="muted" style="margin:8px 0 20px">${esc(body)}</p>
+      ${reason ? '<label>Reason for administrator<input maxlength="250" required value="Driver unavailable" /></label>' : ""}
       <div class="row" style="justify-content:flex-end"><button class="btn ghost sm" data-r="0">Keep it</button>
       <button class="btn sm ${danger ? "danger" : ""}" data-r="1">${esc(confirmText)}</button></div></div>`;
     const done = (v) => { back.remove(); resolve(v); };
-    back.addEventListener("click", (e) => { const r = e.target.closest("[data-r]"); if (r) done(r.dataset.r === "1"); else if (e.target === back) done(false); });
+    back.addEventListener("click", (e) => { const r = e.target.closest("[data-r]"); if (r?.dataset.r === "1" && reason) {
+      const input=back.querySelector("input");
+      if (!input.value.trim()) {input.value=""; input.reportValidity(); return;}
+      done(input.value.trim());
+    } else if (r) done(r.dataset.r === "1"); else if (e.target === back) done(false); });
     document.body.append(back);
     back.querySelector("[data-r='0']").focus();
   });

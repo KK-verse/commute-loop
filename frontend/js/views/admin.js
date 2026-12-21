@@ -29,6 +29,8 @@ async function overview() {
   if (o.demo_mode || o.metrics.total_commuters.demo) datasets.push(["Demo accounts",await api("/admin/impact?demo=true")]);
   const M = [["total_commuters", "Commuters"], ["registered_drivers", "Registered drivers"], ["pending_driver_verifications", "Pending driver verifications"], ["active_commute_requests", "Active commute requests"], ["proposed_matches", "Proposed matches"], ["confirmed_trips", "Confirmed trips"], ["cancelled_trips", "Cancelled or skipped trips"], ["unassigned_trips", "Unassigned trips"]];
   return { title: "Overview", html: html`${head("Overview", "Live counts from the database. Simulated demo records are counted separately.")}
+    ${o.latest_driver_cancellation ? html`<div class="notice"><strong>Last driver cancellation</strong>
+      <span>${o.latest_driver_cancellation}</span><a class="link" data-link href="/admin/reassignment">Review history</a></div>` : ""}
     <p style="margin-bottom:12px"><a class="link" href="/admin/requests" data-link>View all commute requests</a> · ${location.host}</p>
     <section class="card stack" style="margin-bottom:16px"><h3>This month · estimated impact of confirmed rides</h3>
     ${datasets.map(([label,d])=>html`<div><b>${label}</b> · ${d.confirmed.matches} rides · ${d.confirmed.utilization.toFixed(0)}% seats used
@@ -107,7 +109,16 @@ async function trips() {
   return { title: "Trips", html: html`${head("Trips", `Next ${list.length} trip instances by date.`)}${list.length ? table(["Date", "Commuter", "Direction", "Time", "Status", "Matched"], list.map((t) => html`<tr><td>${fmtDate(t.date)}</td><td>${t.commuter} ${t.is_demo ? simBadge() : ""}</td><td>${t.direction}</td><td>${fmtTime(t.time)}</td><td>${statusBadge(t.status)}</td><td>${t.matched ? "Yes" : "No"}</td></tr>`)) : nothing("No trips yet", "Trips are generated from recurring plans.")}` };
 }
 
-const reassignment = async () => ({ title: "Reassignment", html: html`${head("Reassignment", "Trips that lost their driver and need a replacement.")}${nothing("Nothing to reassign", "When a driver cancels, affected trips appear here with replacement options. Automatic re-matching arrives with the matching engine.")}` });
+const reassignment = async () => {
+  const rows = await api("/admin/driver-cancellations");
+  return {title:"Reassignment",html:html`${head("Reassignment","Driver cancellation history. Released trips return to matching and need fresh approvals.")}
+    <div class="stack">${rows.length ? rows.map(r=>html`<article class="card">
+      <h3>${fmtDate(r.day)} / ${r.direction} / ${r.demo?"Demo":"Regular"}</h3>
+      <p>${r.driver} cancelled for ${r.passengers} passengers. Reason: ${r.reason}</p>
+      <small>${new Date(r.cancelled_at).toLocaleString()} / Ride ${r.group}</small>
+      </article>`) : nothing("No driver cancellations","Cancelled rides will appear here.")}</div>`};
+};
+
 
 
 async function settings() {

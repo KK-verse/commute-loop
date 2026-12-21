@@ -1,5 +1,5 @@
 import {api} from "../api.js";
-import {html, $, fmtDate, toast, confirmDialog} from "../ui.js";
+import {html, $, fmtDate, toast, cancelRideDialog, confirmDialog} from "../ui.js";
 import {cash} from "./finance.js";
 import {createMap} from "../maps.js";
 import * as L from "../vendor/leaflet.js";
@@ -36,7 +36,7 @@ function controls(r,role) {
     ${r.mode==="gps" && r.started ? html`<div class="row wrap"><button id="share-gps" class="btn navy">Share GPS</button>
       <span class="small muted">Foreground only. Keep the page open. Background tracking is unreliable.</span></div>`:""}
     <div class="row wrap">${sim && r.started?button("reset","Reset simulation","ghost"):""}
-      ${r.started?button("interrupt","Interrupt ride","ghost"):button("cancel","Driver unavailable · Cancel ride","ghost")}</div>
+      ${r.started?button("interrupt","Interrupt ride","ghost"):button("cancel","Cancel Ride","ghost")}</div>
   </div>`;
 }
 
@@ -225,7 +225,12 @@ export async function live(me,config){
         if(["gps","simulation"].includes(step))Object.assign(body,{action:"ready",mode:step});
         busy=true;
         try {
-          if(["no_show","cancel_seat","cancel","interrupt","reset","board"].includes(step) &&
+          if(step==="cancel"){
+            const reason=await cancelRideDialog();
+            if(!reason)return;
+            body.reason=reason;
+          }
+          if(["no_show","cancel_seat","interrupt","reset","board"].includes(step) &&
             !await confirmDialog({title:words(step)+"?",body:step==="board"?"Confirm only when inside the assigned vehicle.":"This changes only this dated ride. Check the selected passenger and stop.",confirmText:"Confirm"}))return;
           await api("/rides/"+r.id+"/actions",{method:"POST",body});
         }catch(e){toast(e.message,true);}

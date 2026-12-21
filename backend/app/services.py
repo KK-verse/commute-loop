@@ -80,14 +80,16 @@ def audit(db: Session, admin_id: str, action: str, target_type: str, target_id: 
                        detail=detail))
 
 
-def release_group_trips(db: Session, group, message: str) -> None:
+def release_group_trips(db: Session, group, message: str, *, driver_cancel=False) -> None:
     """Detach every trip from a group that fell through, so the trips go back to matching, and tell the riders."""
     from .models import MatchParticipant
     for t in db.scalars(select(TripInstance).where(TripInstance.match_group_id == group.id)):
         if t.status != TripStatus.skipped:
             t.status = TripStatus.matching
         t.match_group_id = None
-        notify(db, t.commuter_id, "Your ride needs a new match", message, "match")
+        notify(db, t.commuter_id, "Your ride needs a new match", message, "driver_cancel" if driver_cancel else "match")
+    if driver_cancel:
+        return  # Keep the dated group's original consent history.
     for p in db.scalars(select(MatchParticipant).where(MatchParticipant.match_group_id == group.id)):
         p.response = "pending"
 

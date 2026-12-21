@@ -209,14 +209,23 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
     pending = db.scalar(select(MatchParticipant).join(MatchGroup, MatchGroup.id == MatchParticipant.match_group_id)
                         .where(MatchParticipant.commuter_id == user.id, MatchParticipant.response == "pending",
                                pilot_group(), MatchGroup.status == MatchStatus.approved))
-    shared = db.scalar(select(MatchGroup).join(MatchParticipant).where(
+    groups = db.scalars(select(MatchGroup).join(MatchParticipant).where(
         MatchGroup.engine_version == POOL_VERSION, MatchParticipant.commuter_id == user.id,
         MatchGroup.id.not_in(select(RideExecution.id).where(RideExecution.phase.in_(
             ("completed","partial","cancelled","interrupted")))),
         MatchGroup.status.in_((MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)),
         MatchGroup.travel_date >= today).order_by(MatchGroup.travel_date, MatchGroup.direction.desc()))
+    active = list(groups)
+    shared = next((g for g in active if g.status == MatchStatus.confirmed), None)
+    reviews = [str(g.travel_date) + " " + g.direction.value for g in active if g.status == MatchStatus.proposed]
+    from .matches import _group_dto
+    notice = db.scalar(select(Notification).where(Notification.user_id == user.id,
+                       Notification.kind == "driver_cancel").order_by(Notification.created_at.desc()))
     req = _active_request(db, user)
     return {
+        "invitations": [_group_dto(db, g, user.id) for g in active if g.status == MatchStatus.approved],
+        "reviews": reviews,
+        "last_cancellation": {"body": notice.body, "at": notice.created_at} if notice else None,
         "onboarding_complete": req is not None,
         "request_status": req.status.value if req else None,
         "next_trip": _trip_dto(db, nxt) if nxt else None,
@@ -226,7 +235,7 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
                           "my_trip": db.scalar(select(TripInstance.id).where(
                               TripInstance.match_group_id == shared.id, TripInstance.commuter_id == user.id))}
                          if shared and shared.status != MatchStatus.proposed else None),
-        "review_date": str(shared.travel_date) if shared and shared.status == MatchStatus.proposed else None,
+        "review_date": reviews[0].split()[0] if reviews else None,
         "week": week,
         "counts": {"upcoming": len(upcoming), "skipped": len(trips) - len(upcoming)},
         "data_sources": {"next_trip": "trip_instances", "week": "trip_instances",

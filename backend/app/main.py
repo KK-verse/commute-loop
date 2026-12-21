@@ -1,4 +1,6 @@
 import asyncio
+import logging
+from sqlalchemy.exc import OperationalError, InterfaceError, TimeoutError as PoolTimeout
 from contextlib import asynccontextmanager
 
 from fastapi.exceptions import RequestValidationError
@@ -19,9 +21,10 @@ from .routers import admin, analytics, auth, commuter, driver, maps, matches, me
 from .security import normalise_phone, require_role
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    app.state.changed = asyncio.Event()
+DB_UNAVAILABLE = (OperationalError, InterfaceError, PoolTimeout)
+
+
+def initialize():
     init_db()
     with SessionLocal() as db:
         if config.CLOUD_DEMO:
@@ -44,25 +47,66 @@ async def lifespan(_: FastAPI):
             seed_demo(db)
             if config.MATCHING_DEMO:
                 seed_pool(db)
-    if not config.CLOUD_DEMO:
-        yield
-        return
+
+    if config.CLOUD_DEMO:
+        from .worker import run_once
+        run_once()
+
+
+async def initialize_cloud():
+    # Retry idempotent bootstrap only. Never replay a user transaction.
+    for delay in (0, 1, 2, 4):
+        await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(initialize)
+        except DB_UNAVAILABLE:
+            logging.warning("Database startup connection unavailable")
+        else:
+            app.state.initialized = True
+            logging.info("Database and schedules ready")
+            return
+    logging.warning("Startup retries exhausted. Next API request can retry after cooldown.")
+
+
+async def maintain():
     from .worker import run_once
-    import logging
-    await asyncio.to_thread(run_once)
-    async def refresh():
-        while True:
-            await asyncio.sleep(3600)
+    while True:
+        await asyncio.sleep(3600)
+        if app.state.initialized:
             try:
                 await asyncio.to_thread(run_once)
             except Exception:
                 logging.error("Schedule extension failed. Retrying next hour.")
-    task = asyncio.create_task(refresh())
+
+
+def start_bootstrap():
+    async def bootstrap():
+        try:
+            await initialize_cloud()
+        except Exception as exc:
+            logging.error("Database initialization blocked (%s)", type(exc).__name__)
+        finally:
+            app.state.retry_at = asyncio.get_running_loop().time() + 15
+    app.state.bootstrap = asyncio.create_task(bootstrap())
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    app.state.changed = asyncio.Event()
+    if not config.CLOUD_DEMO:
+        initialize()
+        app.state.initialized = True
+        yield
+        return
+    app.state.initialized = False
+    start_bootstrap()
+    task = asyncio.create_task(maintain())
     try:
         yield
     finally:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        app.state.bootstrap.cancel()
+        await asyncio.gather(task, app.state.bootstrap, return_exceptions=True)
 
 
 app = FastAPI(title="CommuteLoop API", version="0.1.0", lifespan=lifespan)
@@ -72,14 +116,32 @@ for r in (execution.router, meta.router, analytics.router, auth.router, commuter
 
 @app.middleware("http")
 async def signal_changes(request, call_next):
-    response = await call_next(request)
     path = request.url.path
+    if (config.CLOUD_DEMO and path.startswith("/api/") and path not in ("/api/config", "/api/health")
+            and not getattr(app.state, "initialized", False)):
+        if app.state.bootstrap.done() and asyncio.get_running_loop().time() >= app.state.retry_at:
+            start_bootstrap()
+        return unavailable()
+    response = await call_next(request)
     if (request.method in {"PUT", "PATCH", "POST", "DELETE"} and response.status_code < 300
             and path.startswith(("/api/driver/", "/api/admin/", "/api/commuter/", "/api/rides/"))
             and not path.endswith("/search")):
         app.state.changed.set()
         app.state.changed = asyncio.Event()
     return response
+
+
+def unavailable():
+    return JSONResponse({"detail": "CommuteLoop is reconnecting to its database. Try again shortly."},
+                        status_code=503, headers={"Retry-After": "5"})
+
+
+async def database_error(request, exc):
+    return unavailable()
+
+
+for error in DB_UNAVAILABLE:
+    app.add_exception_handler(error, database_error)
 
 
 app.add_middleware(ApiGuard)
@@ -104,6 +166,11 @@ if config.FRONTEND_DIR.exists():
     app.mount("/js", StaticFiles(directory=config.FRONTEND_DIR / "js"), name="js")
     app.mount("/assets", StaticFiles(directory=config.FRONTEND_DIR / "assets"), name="assets") \
         if (config.FRONTEND_DIR / "assets").exists() else None
+
+    @app.get("/recovery.js", include_in_schema=False)
+    def recovery():
+        return FileResponse(config.FRONTEND_DIR / "recovery.js", media_type="application/javascript",
+                            headers={"Cache-Control": "no-cache"})
 
     @app.get("/manifest.webmanifest", include_in_schema=False)
     def manifest():

@@ -8,7 +8,7 @@ from .. import config
 from ..pilot import pilot_group, pilot_request, pilot_trip
 from ..database import get_db
 from ..reservations import lock_writes, release
-from ..models import (CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, RideHold, Role,
+from ..models import (Notification, CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, RideHold, Role,
                       SafetyIncident, SavedLocation, TripInstance, TripStatus, User, Vehicle, Verification)
 from ..schemas import VerificationDecision
 from ..security import require_role
@@ -28,7 +28,7 @@ def _split(db: Session, model, *conds, demo_col=None) -> dict:
 
 
 @router.get("/overview")
-def overview(_: User = Depends(admin_only), db: Session = Depends(get_db)):
+def overview(admin: User = Depends(admin_only), db: Session = Depends(get_db)):
     cancelled = (TripStatus.cancelled, TripStatus.skipped)
     unassigned = (TripStatus.no_match, TripStatus.reassignment_pending)
     drivers_q = select(func.count()).select_from(DriverProfile).join(User, User.id == DriverProfile.user_id).where(
@@ -38,6 +38,9 @@ def overview(_: User = Depends(admin_only), db: Session = Depends(get_db)):
     pending_demo = db.scalar(drivers_q.where(DriverProfile.verification_status == Verification.pending,
                                              User.onboarding_complete.is_(True), User.is_demo.is_(True)))
     return {
+        "latest_driver_cancellation": db.scalar(select(Notification.body).where(
+            Notification.user_id == admin.id, Notification.kind == "driver_cancel")
+            .order_by(Notification.created_at.desc()).limit(1)),
         "demo_mode": config.DEMO_MODE,
         "metrics": {
             "total_commuters": _split(db, User, User.role == Role.commuter),
@@ -149,6 +152,16 @@ def commute_requests(_: User = Depends(admin_only), db: Session = Depends(get_db
                     "days": r.travel_days, "vehicle": r.preferred_vehicle, "max_extra_minutes": r.max_extra_minutes,
                     "status": r.status.value, "is_demo": r.is_demo})
     return sorted(out, key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+
+
+@router.get("/driver-cancellations")
+def cancellations(_: User = Depends(admin_only), db: Session = Depends(get_db)):
+    from ..models import CancellationRecord as Record
+    return [dict(group=g.id, day=g.travel_date, direction=g.direction, driver=u.full_name,
+                 demo=g.is_demo, passengers=g.capacity_used, reason=r.reason, cancelled_at=r.created_at)
+            for r, g, u in db.execute(select(Record, MatchGroup, User)
+                .join(MatchGroup, Record.match_group_id == MatchGroup.id).join(User, User.id == Record.cancelled_by)
+                .where(Record.kind == "driver_cancel").order_by(Record.created_at.desc()))]
 
 
 @router.get("/trips")

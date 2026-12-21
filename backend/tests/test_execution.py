@@ -50,6 +50,8 @@ def test_boarding_and_completion(ride,monkeypatch,absence):
     act("ready",next(iter(auth.values())),403,mode="simulation")
     act("ready",mode="simulation")
     act("start")
+    assert call(c,url.split("/")[-1]+"/withdraw").status_code == 409
+    act("cancel",code=409)
     act("pause")
     act("resume")
     act("reset")
@@ -135,6 +137,22 @@ def test_cancel_and_simulation_gate(ride,monkeypatch):
 
 
 
+def test_cancel_prepared_ride(ride):
+    c, url, auth, option, admin, act = ride
+    act("ready", mode="simulation")
+    gid = url.split("/")[-1]
+    assert call(c, gid+"/withdraw", reason="Vehicle repair").is_success
+    assert c.get(url, headers=c.driver).json()["phase"] == "cancelled"
+    for rider in auth.values():
+        detail = c.get(url, headers=rider).json()
+        assert detail["phase"] == "cancelled" and len(detail["people"]) == 1
+        alerts = c.get("/api/commuter/notifications", headers=rider).json()
+        assert sum(n["kind"]=="driver_cancel" for n in alerts)==1
+    assert c.get("/api/admin/driver-cancellations",headers=c.driver).status_code==403
+    assert c.get("/api/admin/overview",headers=admin).json()["latest_driver_cancellation"]
+    assert results(c)["options"]
+
+
 def test_second_active_assignment_blocked(ride):
     from datetime import date,timedelta
     c,url,auth,o,admin,act=ride
@@ -146,3 +164,62 @@ def test_second_active_assignment_blocked(ride):
     act("start")
     assert c.post(other_url+"/actions",headers=c.driver,json=dict(action="ready",version=0,mode="simulation")).status_code==409
     assert c.get(other_url,headers=c.driver).json()["phase"]=="scheduled"
+
+
+def test_cancel_and_rematch(ride):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.models import CancellationRecord, Notification, RideHold, TripInstance, TripStatus
+    c,url,auth,o,admin,act = ride
+    gid = url.split("/")[-1]
+    endpoint = "/api/driver/groups/"+gid+"/withdraw"
+    reason = {"reason":"Mechanical issue"}
+    assert c.post(endpoint,headers=login(c,"201"),json=reason).status_code == 409
+    assert c.post(endpoint,headers=c.driver,json={"reason":" "}).status_code == 422
+    with c.database() as db:
+        other = {t.id:t.status for t in db.scalars(select(TripInstance)) if t.id not in auth}
+    with ThreadPoolExecutor(2) as pool:
+        codes = list(pool.map(lambda _: c.post(endpoint,headers=c.driver,json=reason).status_code,range(2)))
+    assert sorted(codes)==[200,409]
+    history = c.get("/api/admin/driver-cancellations",headers=admin).json()
+    assert history[0]["reason"] == reason["reason"] and history[0]["passengers"] == 3
+    for rider in auth.values():
+        assert c.get("/api/commuter/dashboard",headers=rider).json()["last_cancellation"]
+        assert c.post("/api/commuter/proposals/"+gid+"/respond",headers=rider,json={"accept":True}).status_code==404
+    with c.database() as db:
+        assert not db.scalar(select(RideHold))
+        assert len(db.scalars(select(CancellationRecord).where(CancellationRecord.match_group_id==gid)).all())==1
+        assert len(db.scalars(select(Notification).where(Notification.kind=="driver_cancel")).all())==4
+        for t in db.scalars(select(TripInstance)):
+            if t.id in auth:
+                assert t.status==TripStatus.matching and t.match_group_id is None
+            else:
+                assert t.status==other[t.id]
+    assert not c.get("/api/driver/earnings",headers=c.driver).json()
+    assert confirmed(c)[0]!=url
+
+
+def test_two_rider_invitation(client,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from app import reservations
+    from datetime import datetime,timedelta
+    c=client
+    ids=[r["trip"] for r in results(c)["candidates"] if r["name"].startswith(("Aarav","Diya"))]
+    o=results(c,trips=ids)["options"][0]
+    gid=call(c,"accept",**choice(o)).json()["group_id"]
+    a,b=login(c,"301"),login(c,"302")
+    def answer(actor):
+        return c.post("/api/commuter/proposals/"+gid+"/respond",headers=actor,json={"accept":True})
+    assert answer(a).status_code==404
+    assert c.post("/api/admin/matches/"+gid+"/decision",headers=login(c,"000"),json={"decision":"approve"}).is_success
+    assert answer(login(c,"303")).status_code==404
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(r.status_code for r in pool.map(answer,[a,a]))==[200,409]
+    assert results(c)["active"]["status"]=="approved"
+    class Later(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return datetime.now(tz)+timedelta(days=10)
+    with monkeypatch.context() as m:
+        m.setattr(reservations,"datetime",Later)
+        assert answer(b).status_code==409
+    assert answer(b).json()["group_status"]=="confirmed"

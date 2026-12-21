@@ -19,7 +19,11 @@ async function login(browser, suffix, width=1360, context=browser) {
     if (!url.hostname.startsWith("fonts.")) errors.push(url.hostname);
     return r.abort();
   });
+  if (suffix==="401") {
+    await p.route("**/api/config",route=>route.fulfill({status:502,body:"Bad Gateway"}),{times:1});
+  }
   await p.goto(base+"/login");
+  if (suffix==="401") await p.getByText(/Reconnecting/).waitFor();
   await p.fill("[name=phone]", "9000000"+suffix);
   await p.click("#f-phone button");
   await p.fill("[name=otp]", await p.innerText(".otp-test code"));
@@ -90,7 +94,7 @@ async function login(browser, suffix, width=1360, context=browser) {
     await d.click("#take-group");
     assert((await accepted).ok());
     const t2=ms();
-    await r.getByText(/awaiting admin review/i).waitFor();
+    await r.getByText(/awaiting administrator approval/i).waitFor();
     console.log("accept to commuter",ms()-t2);
     // Deliberate shared-context regression check, separate from the role workflow above.
     const ctx=await browser.newContext({ignoreHTTPSErrors:true});

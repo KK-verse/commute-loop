@@ -1,6 +1,6 @@
 import { cash } from "./finance.js";
 import { api } from "../api.js";
-import { $, $$, confirmDialog, fmtDate, fmtTime, html, toast } from "../ui.js";
+import { $, $$, cancelRideDialog, confirmDialog, fmtDate, fmtTime, html, toast } from "../ui.js";
 import { mountRideMaps, sharedRide } from "../shared-ride.js";
 
 function dates(d) {
@@ -107,14 +107,12 @@ export function mountFinder(host, config) {
     if (data.active) {
       if(data.execution) {
         render(html`${locked}<p class="ride-note">Trip status · ${data.execution.replaceAll("_"," ")}</p>
-          <a class="btn" href="/driver/live" data-link>Open live trips</a>`);
+          <a class="btn" href="/driver/live" data-link>Open live trips</a>${data.execution==="ready" ? btn("withdraw-group","Cancel Ride") : ""}`);
+        if (data.execution==="ready") $("#withdraw-group",panel).onclick = () => cancel(data.active.group_id);
         return;
       }
-      render(html`<h3>${data.active.status==="confirmed" ? "Confirmed assignment" : "Pending proposal"}</h3>${locked}${sharedRide(data.active)}<div class="row wrap ride-actions">${btn("refresh-groups","Refresh status")}${data.active.status==="confirmed"?html`<a class="btn" data-link href="/driver/live">Open live trips</a>`:""}${btn("withdraw-group","Withdraw ride")}</div>`,data.active);
-      $("#withdraw-group",panel).onclick = async () => {
-        if (await confirmDialog({title:"Withdraw this ride?",body:"All commuters on this ride will return to matching.", confirmText:"Withdraw",danger:true}))
-          write(data.active.group_id+"/withdraw", {});
-      };
+      render(html`<h3>${data.active.status==="confirmed" ? "Confirmed assignment" : "Pending proposal"}</h3>${locked}${sharedRide(data.active)}<div class="row wrap ride-actions">${btn("refresh-groups","Refresh status")}${data.active.status==="confirmed"?html`<a class="btn" data-link href="/driver/live">Open live trips</a>`:""}<button class="btn danger" id="withdraw-group">Cancel Ride</button></div>`,data.active);
+      $("#withdraw-group",panel).onclick = () => cancel(data.active.group_id);
       return;
     }
     const item = data.options[index];
@@ -204,13 +202,18 @@ export function mountFinder(host, config) {
     $("#recalculate",panel).onclick = () => search(selected());
   }
 
+  async function cancel(id) {
+    const reason = await cancelRideDialog();
+    if (reason) await write(id+"/withdraw",{reason});
+  }
+
   async function write(action,body) {
     if (writing) return;
     writing = true;
     root.inert = true;
     try {
       await api("/driver/groups/"+action,{method:"POST",body});
-      toast(action==="accept" ? "Group reserved for admin review." : action==="dismiss" ? "Group declined." : "Ride withdrawn.");
+      toast(action==="accept" ? "Group reserved for admin review." : action==="dismiss" ? "Group declined." : "Ride cancelled. Passengers are back in matching.");
       if (root.isConnected) search();
     } catch(e) { error(e); }
     finally { writing = false; root.inert = false; }

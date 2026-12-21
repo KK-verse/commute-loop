@@ -10,7 +10,7 @@ const labels = { pickup: "Pickup", dropoff: "Drop-off", start: "Driver start", e
 export const stages = { proposed: "Awaiting admin review", approved: "Awaiting rider responses", confirmed: "Confirmed" };
 const names = o => o.riders.map(r => r.name.split(" ")[0]).join(" · ");
 
-export function sharedRide(o, myTrip = null) {
+export function sharedRide(o, myTrip = null, actions = "") {
   const mine = o.riders.find(r => r.trip === myTrip);
   const changes = o.riders.filter(r=>o.revisions?.[r.trip] && (!mine || r.trip === myTrip));
   return html`<section class="shared" data-ride="${o.fingerprint}">
@@ -25,6 +25,9 @@ export function sharedRide(o, myTrip = null) {
     ${changes.length ? html`<div class="ride-note"><b>${o.status==="confirmed" ? "Agreed changes" : "Revised terms for this ride only"}</b>
       ${changes.map(r=>html`<p><strong>${r.name}</strong> · ${o.revisions[r.trip].join(" · ")}.</p>`)}
       ${o.status==="confirmed" ? "" : "Each affected rider must explicitly agree. Declining releases the group."}</div>` : ""}
+    ${mine ? html`<strong>${mine.origin} → ${mine.destination}</strong>` : ""}
+    ${mine ? farePanel(o,myTrip) : ""}
+    ${actions}
     <div class="ride-split">
       <div class="ride-visual">
         <div class="ride-map" aria-label="Shared road route with numbered stops"></div>
@@ -41,7 +44,7 @@ export function sharedRide(o, myTrip = null) {
         <time>${fmtTime(s.eta)}</time></li>`)}</ol>
     </div>
     <div class="ride-source">${o.demo ? "Demo commuters · " : ""}OSRM road network · IST · No live traffic</div>
-    ${farePanel(o,myTrip)}
+    ${mine ? "" : farePanel(o,myTrip)}
     <p class="ride-why">${o.reason}</p>
     <details class="ride-breakdown"><summary>Score and individual detours</summary>
       <div class="ride-factors">${Object.entries(factors).map(([k,label]) => html`<div><span>${label}</span><b>${Math.round(o.components[k]*100)}%</b> · ${Math.round(o.weights[k]*100)}% weight</div>`)}</div>

@@ -54,18 +54,51 @@ const get=(p,url)=>p.evaluate(async path=>(await import("/js/api.js")).api(path)
     await p.click("#confirm");
     await p.waitForURL(/app\/commute/);
   }
+  const riders=[r1,r2,r3];
+  assert.equal(b.contexts().length,5);
+  await Promise.all(riders.map(p=>p.goto(base+"/app")));
   await d.reload();
-  await d.waitForSelector(path);
-  await d.click("#take-group");
-  await d.getByText("Awaiting admin review",{exact:true}).waitFor();
-  await a.goto(base+"/admin/matches");
-  await a.click("article:has([data-ride]) [data-m=approve]");
-  await a.getByText("Awaiting rider responses",{exact:true}).waitFor();
-  for(const p of [r1,r2,r3]){
-    await p.goto(base+"/app/match");await p.click("[data-a='1']");
-    await p.getByText("You accepted",{exact:true}).waitFor();
+  const reserve=async()=>{
+    await d.waitForSelector(path);
+    const accepted=d.waitForResponse(r=>r.url().endsWith("/groups/accept"));
+    await d.click("#take-group");
+    assert((await accepted).ok());
+    const reserved=Date.now();
+    await Promise.all(riders.map(p=>p.getByText(/Awaiting administrator approval/).waitFor()));
+    console.log("reserve to three Home dashboards",Date.now()-reserved);
+    for(const p of riders) assert.equal(await p.locator("[data-a]").count(),0);
+    await a.goto(base+"/admin/matches");
+    const approved=a.waitForResponse(r=>r.url().endsWith("/decision"));
+    await a.click("article:has([data-ride]) [data-m=approve]");
+    assert((await approved).ok());
+    const approvedAt=Date.now();
+    await Promise.all(riders.map(p=>p.getByRole("button",{name:"Accept Ride",exact:true}).waitFor()));
+    console.log("approval to three invitations",Date.now()-approvedAt);
+    for(const p of riders){
+      await p.getByText("Decline Ride",{exact:true}).waitFor();
+      await p.waitForSelector(path);
+      await p.click("[data-a='1']");
+      if(p!==r3)await p.getByText("You accepted",{exact:true}).waitFor();
+      if(p===r1)assert.equal((await get(d,"/driver/dashboard")).reserved[0].status,"approved");
+    }
+    await d.locator("#ride-options").getByText("Confirmed",{exact:true}).waitFor();
+  };
+  await reserve();
+  if(!process.env.TEST_EXCEPTION && process.env.TEST_GPS!=="1"){
+    await a.goto(base+"/admin/reassignment");
+    await a.getByText("No driver cancellations").waitFor();
+    await d.click("#withdraw-group");
+    await d.fill("[role=dialog] input","Vehicle issue");
+    const cancelled=d.waitForResponse(r=>r.url().endsWith("/withdraw"));
+    await d.click("[role=dialog] [data-r='1']");
+    assert((await cancelled).ok());
+    const closed=Date.now();
+    await Promise.all([...riders.map(p=>p.getByText(/Last cancellation/).waitFor()),
+      a.getByText(/Vehicle issue/).waitFor(),d.waitForSelector("#take-group")]);
+    console.log("cancel to three passengers, admin and new recommendations",Date.now()-closed);
+    assert.equal((await get(d,"/driver/earnings")).length,0);
+    await reserve();
   }
-  await d.locator("#ride-options").getByText("Confirmed",{exact:true}).waitFor();
   await Promise.all([d,a,r1,r2,r3].map(async p=>{
     await p.goto(base+(p===a?"/admin":p===d?"/driver":"/app")+"/live");
     if(p===a)await p.selectOption("#ride-scope","true");

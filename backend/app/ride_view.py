@@ -17,6 +17,7 @@ def summary(db,g,run):
 def details(db,g,run,u,rows,s,slot,now,dist,position,allowed):
     info = summary(db,g,run)
     own = next((t.id for t in rows.values() if t.commuter_id == u.id),None)
+    own = s.get("owners", {}).get(u.id, own)
     mine = u.role == Role.commuter
     passengers = s["passengers"]
     people = [dict(trip=r["trip"],name=r["name"],share=r["share"],pickup=r["pickup"],
