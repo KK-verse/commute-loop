@@ -46,6 +46,7 @@ function explanation(data) {
     data.dismissed && "You declined the remaining groups.",
     (d.assigned || r.conflict) && "Existing assignments reserve riders or overlap this trip.",
     (d.days || d.other_days) && "Some recurring schedules do not include this shift. Check another date.",
+    d.vehicle && "Some trips require a different vehicle type.",
     d.pickup && "A residential pickup is outside the supported Noida zones.",
     d.office && "A destination is outside the supported corporate sites.",
     d.outside && "Some trips have neither endpoint in your coverage.",
@@ -62,7 +63,10 @@ function explanation(data) {
 
 export function groupFinder(d, config, demo) {
   const days = dates(d);
-  const first = days.slice(1).find(day => day.available)?.day;
+  const closed = new Set((d.reserved || []).filter(r => r.direction === "morning" &&
+    ["completed","partial","cancelled","interrupted"].includes(r.status)).map(r => r.day));
+  const future = days.slice(1).filter(d => d.available);
+  const first = future.find(d => !closed.has(d.day))?.day || future[0]?.day;
   const places = (config.pilot?.places || []).map(p => html`<option>${p.name}</option>`);
   return html`<section class="card group-finder">
     <div class="row spread wrap"><div><h2>Shared rides</h2><small class="muted">${location.host}</small></div>
@@ -99,13 +103,14 @@ export function mountFinder(host, config) {
   const btn = (id, label) => html`<button class="btn ghost sm" id="${id}">${label}</button>`;
 
   function show(data, index=0, custom=false) {
+    const locked = html`<p class="ride-note">This date and direction already have a ride. Select another day or switch direction to find new opportunities.</p>`;
     if (data.active) {
       if(data.execution) {
-        render(html`<p class="ride-note">Trip status · ${data.execution.replaceAll("_"," ")}</p>
+        render(html`${locked}<p class="ride-note">Trip status · ${data.execution.replaceAll("_"," ")}</p>
           <a class="btn" href="/driver/live" data-link>Open live trips</a>`);
         return;
       }
-      render(html`${sharedRide(data.active)}<div class="row wrap ride-actions">${btn("refresh-groups","Refresh status")}${data.active.status==="confirmed"?html`<a class="btn" data-link href="/driver/live">Open live trips</a>`:""}${btn("withdraw-group","Withdraw ride")}</div>`,data.active);
+      render(html`<h3>${data.active.status==="confirmed" ? "Confirmed assignment" : "Pending proposal"}</h3>${locked}${sharedRide(data.active)}<div class="row wrap ride-actions">${btn("refresh-groups","Refresh status")}${data.active.status==="confirmed"?html`<a class="btn" data-link href="/driver/live">Open live trips</a>`:""}${btn("withdraw-group","Withdraw ride")}</div>`,data.active);
       $("#withdraw-group",panel).onclick = async () => {
         if (await confirmDialog({title:"Withdraw this ride?",body:"All commuters on this ride will return to matching.", confirmText:"Withdraw",danger:true}))
           write(data.active.group_id+"/withdraw", {});
@@ -118,10 +123,13 @@ export function mountFinder(host, config) {
     const revised = Boolean(item && Object.keys(item.revisions || {}).length);
     const manual = custom || index > 0;
     const message = explanation(data);
-    render(html`<div class="row spread wrap group-tools">
+    render(html`<h3>Available opportunities · ${fmtDate(filters().day)} · ${direction}</h3>
+      ${!custom && info.areas ? html`<p class="small muted">${data.candidates.length} candidates · ${info.outside} outside your service areas. Pickup or drop-off must be in ${info.areas.join(", ") || "a configured service area"}. <a class="link" data-link href="/onboarding?edit=1">Edit service coverage</a></p>` : ""}
+      ${item && !custom && (info.vehicle || info.assigned || info.days || info.pickup || info.office) ? html`<p class="small muted">${explanation(data)}</p>` : ""}
+      <div class="row spread wrap group-tools">
         <strong>${item ? (revised ? "Revised approval required" : manual ? "Valid selection" : "Recommended group") : custom ? "Invalid group" : "No recommended group"}</strong>
         <div class="row wrap">${!custom && data.options.length>1 ? html`<select id="ride-alternatives" aria-label="View alternative feasible groups">
-          ${data.options.map((o,i) => html`<option value="${i}" ${i===index ? "selected" : ""}>${i ? "Option "+(i+1) : "Recommended"} · ${o.riders.length} seats · ${o.score.toFixed(1)}</option>`)}</select>` : ""}
+          ${data.options.map((o,i) => html`<option value="${i}" ${i===index ? "selected" : ""}>${i ? "Option "+(i+1) : "Recommended"} · ${o.riders.length} seats · ${o.score.toFixed(1)} · ${o.riders.map(r=>r.name.split(" ")[0]).join(", ")}</option>`)}</select>` : ""}
           ${custom ? btn("all-groups",full.options.length ? "Back to recommendation" : "All riders") : ""}
           ${full.candidates.length>=2 && data.limit>=2 ? btn("choose-riders","Choose Different Riders") : ""}
         </div>
@@ -134,8 +142,7 @@ export function mountFinder(host, config) {
           ${btn("dismiss-group","Reject Group")}
           <span class="muted small">Admin review and rider approval follow.</span>
         </div>` : html`<p class="muted">${message}</p>
-          <p class="small"><a class="link" data-link href="/driver/availability">Update availability</a> · <a class="link" data-link href="/onboarding?edit=1">Edit service coverage</a>${full.candidates.length>=2 ? " · Choose riders to preview another combination." : ""}</p>
-          ${!custom && info.areas ? html`<p class="small muted">${data.demo ? "Demo" : "Regular"} accounts · ${data.candidates.length} candidates · ${info.outside} outside your service areas. Pickup or drop-off must be in ${info.areas.join(", ") || "a configured service area"}.</p>` : ""}`}
+          <p class="small"><a class="link" data-link href="/driver/availability">Update availability</a>${full.candidates.length>=2 ? " · Choose riders to preview another combination." : ""}</p>`}
       <div class="ride-pool small muted">${full.candidates.length} candidates · ${full.count} feasible groups${full.count>10 ? " · Top 10 shown" : ""} · Ranked by seats filled, then match score. ${btn("refresh-groups","Refresh")}</div>`,item);
     const other = $("#ride-alternatives",panel);
     if (other) other.onchange = () => show(data,Number(other.value));
@@ -209,7 +216,7 @@ export function mountFinder(host, config) {
     finally { writing = false; root.inert = false; }
   }
 
-  async function search(trips=[]) {
+  async function search(trips=[], choosing=null) {
     if (!filters().day) return;
     const request = ++version;
     controller?.abort();
@@ -219,7 +226,9 @@ export function mountFinder(host, config) {
       const data = await api("/driver/groups/search",{method:"POST", body:{...filters(),trips}, signal:controller.signal});
       if (request !== version) return;
       if (!trips.length) catalogue = data;
-      show(data,0,Boolean(trips.length));
+      if (choosing && !data.active && data.candidates.length >= 2 && data.limit >= 2) {
+        edit(data, choosing.slice(0,data.limit));
+      } else show(data,0,Boolean(trips.length));
     } catch(e) { if (request === version) error(e); }
   }
   for (const el of $$("select",root)) el.onchange = () => search();
@@ -232,7 +241,11 @@ export function mountFinder(host, config) {
     if (["retry-groups","refresh-groups"].includes(e.target.id)) search();
     if (e.target.id==="all-groups") search();
   };
-  root.addEventListener("recheck", () => search());
+  root.addEventListener("recheck", () => {
+    const selected = $(".ride-candidates",panel) ?
+      $$("input:checked",panel).map(box => box.value) : null;
+    search([], selected);
+  });
   search();
   return () => { version++; controller?.abort(); cleanup?.(); };
 }

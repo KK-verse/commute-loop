@@ -105,10 +105,8 @@ function watchPage(initial, generation) {
       if (signal.aborted || generation !== renderToken || next === initial || blocked()) return;
       initial = next;
       const finder = document.querySelector(".group-finder");
-      if (finder && !finder.querySelector(".ride-candidates")) {
-        finder.dispatchEvent(new Event("recheck"));
-      } else if (!finder) render();
-      else toast("Ride details changed. Check your selection again.");
+      if (finder) finder.dispatchEvent(new Event("recheck"));
+      else render();
     } catch { delay = 5000; }
     finally {
       if (!signal.aborted && generation === renderToken) timer=setTimeout(check,delay);

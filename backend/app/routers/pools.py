@@ -112,14 +112,14 @@ def collect(db, user, data, diagnostics=None, *, held=None):
                     RecurringPlan.commuter_id == User.id, CommuteRequest.commuter_id == User.id,
                     CommuteRequest.status == RequestStatus.active, User.is_active.is_(True),
                     User.role == Role.commuter, TripInstance.is_demo == user.is_demo,
-                    User.is_demo == user.is_demo, CommuteRequest.is_demo == user.is_demo,
-                    CommuteRequest.preferred_vehicle.in_(("any", v.category.value)))
+                    User.is_demo == user.is_demo, CommuteRequest.is_demo == user.is_demo)
              .order_by(TripInstance.target_time, User.full_name, User.id))
     if data.trips:
         query = query.where(TripInstance.id.in_(data.trips))
     riders, seen = [], set()
     outside = pickup = office_bad = days = 0
-    for trip, plan, request, u in db.execute(query.limit(100)):
+    compatible = query.where(CommuteRequest.preferred_vehicle.in_(("any", v.category.value)))
+    for trip, plan, request, u in db.execute(compatible.limit(100)):
         target = request.arrival_deadline if am else request.evening_departure_time
         if (u.id in seen or (plan.end_date and plan.end_date < day) or day.weekday() not in plan.weekdays
                 or day.weekday() not in request.travel_days or not target or target != plan.target_time
@@ -155,12 +155,15 @@ def collect(db, user, data, diagnostics=None, *, held=None):
         if len(riders) >= rules.pool:
             break
     if diagnostics is not None:
-        if not riders and not data.trips:
+        if not data.trips:
+            diagnostics["vehicle"] = bool(db.scalar(query.where(
+                CommuteRequest.preferred_vehicle.not_in(("any", v.category.value))
+            ).with_only_columns(TripInstance.id).limit(1)))
             same = select(TripInstance.id).where(pilot_trip(), TripInstance.is_demo == user.is_demo,
                                                   TripInstance.direction == data.direction)
             dated = same.where(TripInstance.travel_date == day)
             diagnostics["assigned"] = bool(db.scalar(dated.where(TripInstance.match_group_id.is_not(None)).limit(1)))
-            diagnostics["other_days"] = bool(db.scalar(same.where(TripInstance.travel_date > today_ist(),
+            diagnostics["other_days"] = not riders and bool(db.scalar(same.where(TripInstance.travel_date > today_ist(),
                                                     TripInstance.travel_date != day,
                                                     TripInstance.status == TripStatus.matching).limit(1)))
         diagnostics.update(pickup=pickup, office=office_bad, days=days, outside=outside, areas=sorted(driver_areas), spread=rules.spread//60,

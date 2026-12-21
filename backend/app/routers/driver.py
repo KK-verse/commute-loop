@@ -11,7 +11,7 @@ from ..reservations import check_edit, lock_writes, shared_dto
 from ..pilot import OFFICES, PICKUPS, pilot_assignment
 from ..database import get_db
 from ..models import (AssignmentStatus, DriverAssignment, DriverDocument, DriverProfile, MatchGroup, MatchStatus,
-                      MatchParticipant, RideExecution, Role, Route, User, Vehicle, VehicleType, Verification)
+                      MatchParticipant, RideExecution, RideHold, Role, Route, User, Vehicle, VehicleType, Verification)
 from ..schemas import DriverOnboardingIn
 from ..security import require_role
 from ..services import release_group_trips, today_ist, try_confirm
@@ -177,6 +177,16 @@ def dashboard(user: User = Depends(driver_only), db: Session = Depends(get_db)):
     if not approved:
         return out
     today = today_ist()
+    # Completed simulations retain their holds, even when dated in the future.
+    out["reserved"] = [
+        dict(day=str(day), direction=direction.value, status=phase or status.value)
+        for day, direction, status, phase in db.execute(
+            select(RideHold.travel_date, RideHold.direction, MatchGroup.status, RideExecution.phase)
+            .join(MatchGroup, MatchGroup.id == RideHold.match_group_id)
+            .outerjoin(RideExecution, RideExecution.id == MatchGroup.id)
+            .where(RideHold.user_id == user.id, RideHold.travel_date >= today)
+            .order_by(RideHold.travel_date, RideHold.direction))
+    ]
     rows = db.scalars(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.driver_id == p.id)).all()
     for a in rows:
         group = db.get(MatchGroup, a.match_group_id)

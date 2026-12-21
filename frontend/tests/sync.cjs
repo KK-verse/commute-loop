@@ -69,6 +69,19 @@ async function login(browser, suffix, width=1360, context=browser) {
       a.locator("tr").filter({hasText:"Aarav"}).filter({hasText:"Sector 137"}).filter({hasText:"HCLTech"}).waitFor()
         .then(()=>console.log("admin auto refresh",ms()-t))
     ]);
+    // Keep the picker open while another session changes a dated trip.
+    await d.click("#choose-riders");
+    const checked=()=>d.locator(".ride-candidates input:checked").evaluateAll(nodes=>nodes.map(x=>x.value).sort());
+    const selection=await checked();
+    const update=res.request().postDataJSON();
+    update.arrival_time="09:02";
+    await p.evaluate(async body=>(await import("/js/api.js")).api("/commuter/onboarding",{method:"PUT",body}),update);
+    const changed=ms();
+    await d.locator(".ride-candidates label").filter({hasText:"Aarav"}).filter({hasText:"9:02"}).waitFor({timeout:8000});
+    console.log("open picker refresh",ms()-changed);
+    assert.deepEqual(await checked(),selection);
+    await d.click("#all-groups");
+    await d.waitForSelector("#take-group");
     const name=(await d.innerText(".shared-heading h3")).split(" · ")[0];
     const r= name==="Aarav" ? p : await login(browser,({Diya:"302",Ishaan:"303",Kavya:"304"})[name]);
     await r.goto(base+"/app");

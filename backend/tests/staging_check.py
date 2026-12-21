@@ -95,11 +95,47 @@ with TestClient(app) as c:
         if stop["type"]=="pickup":
             act("board",riders[stop["trip"]])
         act(stop["type"])
+    assert api(driver,"driver/groups/search",dict(slot,direction="evening"))["options"]
     assert act("complete")["phase"]=="completed"
+    from app.pilot import OFFICES, PICKUPS, address
+
+    def location(p):
+        return dict(label=p["name"], address=address(p), latitude=p["point"][0],
+                    longitude=p["point"][1], confirmed=True)
+
+    homes = {"Aarav":"Sector 93A","Diya":"Sector 104","Ishaan":"Sector 107"}
+    future = day + timedelta(days=3 if day.weekday()==4 else 1)
+    later = dict(slot, day=str(future))
+    before = api(driver,"revision")
+    for name, home in homes.items():
+        body = dict(full_name=name+" (demo)", city="Noida", home=location(PICKUPS[home]),
+                    office=location(OFFICES["Windsor Grand"]), arrival_time="09:00", departure_time="18:00",
+                    working_days=list(range(5)), preferred_vehicle="taxi", max_extra_minutes=15)
+        assert c.put("/api/commuter/onboarding",headers=login(name),json=body).is_success
+    assert api(driver,"revision") != before
+    assert api(driver,"driver/groups/search",slot)["execution"]=="completed"
+    assert api(driver,"driver/groups/search",later)["diagnostics"]["outside"]==3
+    from app.models import DriverProfile
+    with Session(engine) as db:
+        profile = db.scalars(select(DriverProfile)).one()
+        profile.service_areas = profile.service_areas + [{"name":h} for h in homes.values()]
+        db.commit()
+    refreshed = api(driver,"driver/groups/search",later)
+    assert refreshed["options"] and len(refreshed["candidates"])==6
+    print("Future groups after coverage update",refreshed["count"])
+    assert len(api(admin,"admin/commute-requests")) == 6
     assert run_once()==0
 engine.dispose()
 with TestClient(app) as c:
     assert api(driver,ride)["phase"]=="completed"
+    assert api(driver,"driver/dashboard")["reserved"][0]["status"]=="completed"
+    latest = api(driver,"driver/groups/search",later)
+    assert latest["candidates"] == refreshed["candidates"]
+    assert latest["options"][0]["fingerprint"] == refreshed["options"][0]["fingerprint"]
+    for row in latest["candidates"]:
+        name = row["name"].split()[0]
+        if name in homes:
+            assert (row["origin"],row["destination"],row["time"]) == (homes[name],"Windsor Grand","09:00")
     assert api(driver,"driver/earnings")[0]["gross"]==sum(p["share"] for p in group["riders"])
     assert run_once()==0
     with engine.connect() as db:

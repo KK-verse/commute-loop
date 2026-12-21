@@ -45,14 +45,14 @@ async function book(p,from,to) {
     await request(d,"/driver/onboarding","PUT",profile);
     const driver=(await request(a,"/admin/drivers")).find(x=>x.name==="PGL4");
     await request(a,"/admin/drivers/"+driver.id+"/verification","POST",{decision:"approved"});
+    await d.goto(base+"/driver");
+    await d.waitForSelector(".ride-pool");
     await Promise.all([book(riders[0],"Sector 44","BITS Tower"),book(riders[1],"Sector 104","Windsor IT Park"),
                        book(riders[2],"Sector 93A","Windsor IT Park")]);
-    await d.goto(base+"/driver");
     await d.locator("#ride-options").getByText(/neither endpoint/).waitFor();
     profile.service_areas=["BITS Tower","Windsor IT Park","Sector 44","Sector 104","Sector 93A"];
     await request(d,"/driver/onboarding","PUT",profile);
-    await d.reload();
-    await d.waitForSelector(".ride-pool");
+    await d.waitForSelector("#take-group");
     const slot={day:await d.inputValue("#ride-day"),direction:"morning"};
     const search=(p,extra={})=>request(p,"/driver/groups/search","POST",{...slot,...extra});
     const data=await search(d);

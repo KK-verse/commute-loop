@@ -30,18 +30,36 @@ const respondMount = (host, rerender) => $$("[data-r]", host).forEach((b) => b.a
 
 async function dashboard(me, config) {
   const d = await api("/driver/dashboard");
-  const all = [...d.today, ...d.upcoming];
+  return { title: "Dashboard", html: html`${head(`Hello, ${me.full_name.split(" ")[0]}`, "Your assignments and availability at a glance.")}${gate(d)}
+    ${d.can_receive_assignments ? groupFinder(d,config,me.is_demo) : ""}
+    <div id="driver-summary">${summary(d)}</div>`, mount: host => {
+      const finder = $(".group-finder",host);
+      let revision = 0;
+      finder?.addEventListener("recheck", async () => {
+        const current = ++revision;
+        try {
+          const fresh = await api("/driver/dashboard");
+          if (finder.isConnected && current === revision) $("#driver-summary",host).innerHTML = summary(fresh).s;
+        } catch { toast("Could not refresh assignments. Check your connection."); }
+      });
+      return mountFinder(host,config);
+    }};
+}
+
+function summary(d) {
   const stats = html`<div class="stats"><div class="stat"><div class="v">${d.seats_available ?? "–"}</div><div class="l">Passenger seats (legal capacity)</div></div>
     <div class="stat"><div class="v">${d.today.length}</div><div class="l">Trips today</div></div>
     <div class="stat"><div class="v">${d.today.reduce((n, a) => n + a.passenger_count, 0)}</div><div class="l">Passengers today</div></div>
     <div class="stat"><div class="v">${d.today[0]?.expected_duration_min ? d.today[0].expected_duration_min + " min" : "–"}</div><div class="l">Expected duration, first trip</div></div></div>`;
-  return { title: "Dashboard", html: html`${head(`Hello, ${me.full_name.split(" ")[0]}`, "Your assignments and availability at a glance.")}${gate(d)}
-    ${d.can_receive_assignments ? groupFinder(d,config,me.is_demo) : ""}
-    <div class="stack">${stats}
+  return html`<div class="stack">
+    ${d.reserved?.length ? html`<div class="card"><h3>Reserved shifts</h3>
+      ${d.reserved.map(r => html`<p>${fmtDate(r.day)} · ${r.direction} · ${["proposed","approved"].includes(r.status) ? "Pending proposal" : r.status.replaceAll("_"," ")}</p>`)}
+      <small>Select the date and direction above to review a ride. Completed rides remain in history.</small></div>` : ""}
+    ${stats}
     ${d.offers.length ? html`<div class="notice green"><span>You have ${d.offers.length} ride request${d.offers.length > 1 ? "s" : ""} waiting.</span><a class="link" href="/driver/requests" data-link>Review</a></div>` : ""}
     <div class="card"><div class="row spread" style="margin-bottom:12px"><h3>Today's trips</h3>${vbadge(d.verification_status)}</div>${d.today.length ? html`<div class="stack">${d.today.map((a) => assignCard(a))}</div>` : html`<p class="muted">No trips today.</p>`}</div>
     <div class="card"><h3 style="margin-bottom:12px">Upcoming assignments</h3>${d.upcoming.length ? html`<div class="stack">${d.upcoming.map((a) => assignCard(a))}</div>` : html`<p class="muted">${d.can_receive_assignments ? "Nothing assigned yet. We'll tell you when a recurring commute is proposed." : "Assignments start after approval."}</p>`}</div>
-    <details class="small muted"><summary style="cursor:pointer">Where these numbers come from</summary><p style="margin-top:8px">Seats: ${d.data_sources.seats}. Trips: ${d.data_sources.assignments}.</p></details></div>`, mount: host => mountFinder(host,config) };
+    <details class="small muted"><summary style="cursor:pointer">Where these numbers come from</summary><p style="margin-top:8px">Seats: ${d.data_sources.seats}. Trips: ${d.data_sources.assignments}.</p></details></div>`;
 }
 
 async function availability() {
@@ -52,7 +70,7 @@ async function availability() {
 
 async function requests() {
   const list = await api("/driver/requests");
-  return { title: "Ride Requests", html: html`${head("Ride Requests", "Recurring commutes proposed to you. Each is reviewed by an admin first.")}${list.length ? html`<div class="stack">${list.map((a) => assignCard(a, true))}</div>` : html`<div class="card empty"><h3>No requests right now</h3><p>When a verified group fits your vehicle and hours, it appears here.</p></div>`}`, mount: respondMount };
+  return { title: "Ride Requests", html: html`${head("Ride Requests", "Recurring commutes proposed to you. Each is reviewed by an admin first.")}<p class="ride-note"><a class="link" href="/driver" data-link>Browse new opportunities and recommended groups on your dashboard</a></p>${list.length ? html`<div class="stack">${list.map((a) => assignCard(a, true))}</div>` : html`<div class="card empty"><h3>No requests right now</h3><p>Only offers sent to you appear here.</p></div>`}`, mount: respondMount };
 }
 
 async function trips() {
