@@ -70,7 +70,7 @@ def current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer),
     if (expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)) <= datetime.now(timezone.utc):
         raise HTTPException(401, "Your session has expired. Sign in again.")
     user = db.get(User, payload["sub"])
-    if not user or not user.is_active:
+    if not user or not user.is_active or payload.get("role") != user.role.value:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This account is not active.")
     return user
 

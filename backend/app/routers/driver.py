@@ -11,7 +11,7 @@ from ..reservations import check_edit, lock_writes, shared_dto
 from ..pilot import OFFICES, PICKUPS, pilot_assignment
 from ..database import get_db
 from ..models import (AssignmentStatus, DriverAssignment, DriverDocument, DriverProfile, MatchGroup, MatchStatus,
-                      MatchParticipant, Role, Route, User, Vehicle, VehicleType, Verification)
+                      MatchParticipant, RideExecution, Role, Route, User, Vehicle, VehicleType, Verification)
 from ..schemas import DriverOnboardingIn
 from ..security import require_role
 from ..services import release_group_trips, today_ist, try_confirm
@@ -66,6 +66,7 @@ def save_onboarding(body: DriverOnboardingIn, user: User = Depends(driver_only),
         user.email = body.email
     user.full_name = body.full_name.strip()
     region_changed = prof.city != "Noida"
+    licence_changed = (prof.licence_number, prof.licence_expiry) != (body.licence_number.upper(), body.licence_expiry)
     prof.city, prof.licence_number, prof.licence_expiry = body.city, body.licence_number.upper(), body.licence_expiry
     prof.service_areas = [{"name": a} for a in body.service_areas]
     prof.available_days = sorted(set(body.available_days))
@@ -83,7 +84,7 @@ def save_onboarding(body: DriverOnboardingIn, user: User = Depends(driver_only),
     veh.insurance_expiry, veh.permit_number = v.insurance_expiry, v.permit_number
     db.add(veh)
     # Changing vehicle identity or capacity sends the driver back to review.
-    if (material_change or region_changed) and prof.verification_status == Verification.approved:
+    if (material_change or licence_changed or region_changed) and prof.verification_status == Verification.approved:
         prof.verification_status = Verification.pending
         veh.eligibility_status = Verification.pending
     user.onboarding_complete = True
@@ -122,9 +123,13 @@ async def upload_document(doc_type: str = Form(...), file: UploadFile = File(...
         raise HTTPException(422, "Unknown document type.")
     if file.content_type not in ALLOWED_MIME:
         raise HTTPException(422, "Upload a PDF, JPG or PNG file.")
-    data = await file.read()
+    data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "File is larger than 5 MB.")
+    signature = {"application/pdf": b"%PDF-", "image/jpeg": b"\xff\xd8\xff",
+                 "image/png": b"\x89PNG\r\n\x1a\n"}[file.content_type]
+    if not data.startswith(signature):
+        raise HTTPException(422,"The document content does not match its type.")
     prof = _profile(user)
     key = f"{prof.id}/{uuid.uuid4().hex}{'.pdf' if file.content_type == 'application/pdf' else '.img'}"
     dest = config.DOCUMENT_STORAGE_DIR / key
@@ -136,6 +141,11 @@ async def upload_document(doc_type: str = Form(...), file: UploadFile = File(...
     db.add(doc)
     db.commit()
     return {"id": doc.id, "doc_type": doc.doc_type, "status": doc.status.value}
+
+
+def finished(db, gid):
+    run = db.get(RideExecution, gid)
+    return run and run.phase in ("completed","partial","cancelled","interrupted")
 
 
 def _assignment_dto(db: Session, a: DriverAssignment) -> dict:
@@ -170,7 +180,7 @@ def dashboard(user: User = Depends(driver_only), db: Session = Depends(get_db)):
     rows = db.scalars(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.driver_id == p.id)).all()
     for a in rows:
         group = db.get(MatchGroup, a.match_group_id)
-        if group.status not in (MatchStatus.approved, MatchStatus.confirmed) or (
+        if finished(db,group.id) or group.status not in (MatchStatus.approved, MatchStatus.confirmed) or (
                 group.travel_date and group.travel_date < today):
             continue  # still under admin review
         dto = _assignment_dto(db, a)
@@ -232,7 +242,7 @@ def next_route(user: User = Depends(driver_only), db: Session = Depends(get_db))
                                                          (AssignmentStatus.accepted, AssignmentStatus.offered)))).all()
     if not rows:
         return None
-    rows = [x for x in rows if db.get(MatchGroup, x.match_group_id).status in
+    rows = [x for x in rows if not finished(db,x.match_group_id) and db.get(MatchGroup, x.match_group_id).status in
             (MatchStatus.approved, MatchStatus.confirmed)]
     if not rows:
         return None

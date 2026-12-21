@@ -1,3 +1,4 @@
+import { earnings } from "./finance.js";
 import { groupFinder, mountFinder } from "./groups.js";
 import { sharedRide, stages, mountRideMaps } from "../shared-ride.js";
 import { api } from "../api.js";
@@ -35,7 +36,7 @@ async function dashboard(me, config) {
     <div class="stat"><div class="v">${d.today.reduce((n, a) => n + a.passenger_count, 0)}</div><div class="l">Passengers today</div></div>
     <div class="stat"><div class="v">${d.today[0]?.expected_duration_min ? d.today[0].expected_duration_min + " min" : "–"}</div><div class="l">Expected duration, first trip</div></div></div>`;
   return { title: "Dashboard", html: html`${head(`Hello, ${me.full_name.split(" ")[0]}`, "Your assignments and availability at a glance.")}${gate(d)}
-    ${d.can_receive_assignments ? groupFinder(d,config) : ""}
+    ${d.can_receive_assignments ? groupFinder(d,config,me.is_demo) : ""}
     <div class="stack">${stats}
     ${d.offers.length ? html`<div class="notice green"><span>You have ${d.offers.length} ride request${d.offers.length > 1 ? "s" : ""} waiting.</span><a class="link" href="/driver/requests" data-link>Review</a></div>` : ""}
     <div class="card"><div class="row spread" style="margin-bottom:12px"><h3>Today's trips</h3>${vbadge(d.verification_status)}</div>${d.today.length ? html`<div class="stack">${d.today.map((a) => assignCard(a))}</div>` : html`<p class="muted">No trips today.</p>`}</div>
@@ -73,9 +74,7 @@ async function route(me,config) {
     <div class="cols"><div class="card"><ol class="route">${r.stops.map((s) => html`<li><span class="dot ${s.type === "dropoff" ? "office" : s.sequence === 0 ? "start" : ""}"></span><div><div class="t">${s.type === "dropoff" ? "Drop-off" : `Pickup ${s.sequence + 1}`}: ${s.label}</div></div><div class="t">${fmtTime(s.eta)}</div></li>`)}</ol></div>${schematicMap(r.stops, { height: 300, caption: r.is_simulated ? "Simulated stop order" : "Stop order only" })}</div>` };
 }
 
-async function earnings() {
-  return { title: "Earnings", html: html`${head("Earnings", "Estimated earnings from completed trips.")}<div class="card empty"><h3>No completed trips yet</h3><p>We only show earnings from trips you've actually completed. We don't project figures before then.</p></div>` };
-}
+
 
 const DOCS = [["licence", "Driving licence"], ["rc", "Vehicle registration certificate"], ["insurance", "Insurance policy"], ["permit", "Commercial permit"], ["id_proof", "ID proof"]];
 async function documents() {

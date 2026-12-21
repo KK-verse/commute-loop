@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: commuteloop-phase7-stage
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: deploy/phase7-postgis
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEMO_ADMIN_KEY
+        generateValue: true
+      - key: DEMO_DRIVER_KEY
+        generateValue: true
+      - key: DEMO_COMMUTER_KEY
+        generateValue: true
+      - key: OTP_TEST_MODE
+        value: "false"

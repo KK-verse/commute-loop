@@ -109,9 +109,10 @@ def clock(seconds):
     return f"{m//60:02}:{m%60:02}"
 
 
-def schedule(group, shift, rules, order, legs, solos):
+def schedule(group, shift, rules, order, legs, solos, *, preview=False):
     """Intersect allowable departure intervals after subtracting each stop's offset."""
     lo, hi = shift.opens, shift.closes
+    earliest = lo
     offsets, picked, riders = {}, {}, {}
     elapsed = distance = driving = 0
     for j, (duration, meters) in zip(order, [(0, 0), *legs], strict=True):
@@ -124,6 +125,7 @@ def schedule(group, shift, rules, order, legs, solos):
         r = group[j//2]
         if j % 2 == 0:
             picked[r] = elapsed, distance
+            earliest = max(earliest, (r.earliest if shift.morning else r.target) - elapsed)
             if shift.morning:
                 lo = max(lo, r.earliest - elapsed)
             else:
@@ -137,20 +139,98 @@ def schedule(group, shift, rules, order, legs, solos):
             ride, meters = elapsed-start, distance-base
             extra = max(0, ride - solos[r]["duration"])
             added = max(0, meters - solos[r]["distance"])
-            if extra > min(r.extra, rules.extra) or added > rules.extra_m or ride > r.max_ride:
+            if not preview and (extra > min(r.extra, rules.extra) or added > rules.extra_m or ride > r.max_ride):
                 return None, "detour"
             riders[r] = (start, elapsed, ride, meters, extra, added)
         elapsed += rules.dwell
     hi = min(hi, shift.closes - elapsed)
+    if preview:
+        # Keep the driver's window and passenger readiness binding. Prefer on-time arrivals.
+        latest = floor(shift.closes - elapsed)
+        if ceil(earliest) > latest:
+            return None, "driver window"
+        lo = hi = max(ceil(earliest), floor(hi)) if shift.morning else ceil(earliest)
     if ceil(lo) > floor(hi):
         return None, "time window"
-    if distance > (1-rules.min_saving) * sum(solos[r]["distance"] for r in group):
+    if not preview and distance > (1-rules.min_saving) * sum(solos[r]["distance"] for r in group):
         return None, "distance saving"
     departure = floor(hi) if shift.morning else ceil(lo)
     return (departure, offsets, riders, elapsed, driving, distance), None
 
 
-def optimize(riders, shift, rules, roads):
+def changes(group, shift, rules, metrics):
+    departure, _, timings, *_ = metrics
+    result = {}
+    for r in group:
+        pickup, drop, ride, _, extra, added = timings[r]
+        diff = departure + (drop if shift.morning else pickup) - r.target
+        wait = -diff if shift.morning else diff
+        notes = []
+        cap = min(r.extra, rules.extra)
+        if extra > cap:
+            notes.append(f"Detour +{ceil(extra)/60:.2f} min (limit {cap/60:g} min)")
+        if added > rules.extra_m:
+            notes.append(f"Extra distance {added/1000:.2f} km (limit {rules.extra_m/1000:g} km)")
+        if ride > r.max_ride:
+            notes.append(f"Ride {ceil(ride/60)} min (limit {r.max_ride/60:g} min)")
+        if wait > rules.wait:
+            label = "Early arrival" if shift.morning else "Pickup wait"
+            notes.append(f"{label} {ceil(wait/60)} min (limit {rules.wait/60:g} min)")
+        if shift.morning and diff > 0:
+            notes.append(f"Arrival {clock(departure+drop)} IST, {ceil(diff/60)} min after {clock(r.target)} deadline")
+        if notes:
+            result[r.trip] = notes
+    return result
+
+
+def manual_preview(group, shift, rules, roads, solos, anchors, matrix, pairs):
+    """Use only for an explicit selection that fell outside the ranked search."""
+    stops = dict(anchors)
+    for i, r in enumerate(group):
+        stops[2*i], stops[2*i+1] = (r.origin, r.start), (r.destination, r.end)
+    def evaluate(order, legs):
+        metrics, _ = schedule(group, shift, rules, order, legs, solos, preview=True)
+        if metrics is None:
+            return None
+        revisions = changes(group, shift, rules, metrics)
+        cost = len(revisions), sum(map(len, revisions.values())), metrics[4], metrics[5], order
+        return cost, metrics, revisions
+
+    candidates = []
+    for path in orders(len(group)):
+        order = ((-1,) if shift.start else ()) + path + ((-2,) if shift.end else ())
+        points = tuple(stops[j][1] for j in order)
+        legs = [matrix.get(key) for key in pairwise(points)]
+        if None not in legs:
+            estimate = evaluate(order, legs)
+            candidates.append((estimate[0] if estimate else (99, 0, 0, 0, order), points))
+    best = None
+    failure = "road access"
+    # Matrix legs are estimates only. Verify via points before quoting or accepting.
+    for i, (estimate, points) in enumerate(sorted(candidates)):
+        if best and i >= 6 and (best[0][0] == 0 or estimate[0] > 0):
+            break
+        order = estimate[-1]
+        route = roads.route(points)
+        if not route:
+            continue
+        exact = evaluate(order, route["legs"])
+        if exact is None:
+            failure = "driver window"
+            continue
+        if not best or exact[0] < best[0]:
+            best = (*exact, route)
+    if not best:
+        return None, failure
+    cost, metrics, revisions, route = best
+    spread = max(r.target for r in group) - min(r.target for r in group)
+    option = summarize(group, shift, rules, cost[-1], stops, solos, route, metrics, pairs, spread)
+    option["revisions"] = revisions
+    option["manual_only"] = True
+    return option, None
+
+
+def optimize(riders, shift, rules, roads, *, manual=False):
     """roads supplies exact routes plus a directed duration/distance matrix. No shared caches."""
     if len(riders) < 2 or shift.seats < 2:
         return [], {}
@@ -160,6 +240,8 @@ def optimize(riders, shift, rules, roads):
         if path:
             solos[r] = path
             traces[r] = samples(path["geometry"]["coordinates"], rules.tolerance)
+    if manual and len(solos) != len(riders):
+        return [], {"road access": 1}
     riders = list(solos)
     if len(riders) < 2:
         return [], {"road access": 1}
@@ -173,6 +255,8 @@ def optimize(riders, shift, rules, roads):
 
     options, failures = [], defaultdict(int)
     for size in range(min(shift.seats, rules.size, len(riders)), 1, -1):
+        if manual and size != len(riders):
+            continue
         for group in combinations(riders, size):
             spread = max(r.target for r in group) - min(r.target for r in group)
             if spread > rules.spread:
@@ -215,6 +299,12 @@ def optimize(riders, shift, rules, roads):
                 continue
             (_, _, order), route, metrics = best
             options.append(summarize(group, shift, rules, order, stops, solos, route, metrics, pairs, spread))
+    if manual and not options and len(riders) <= min(shift.seats, rules.size):
+        option, why = manual_preview(riders, shift, rules, roads, solos, anchors, matrix, pairs)
+        if option:
+            options.append(option)
+        else:
+            failures[why] += 1
     options.sort(key=lambda o: (-len(o["riders"]), -o["score"], o["driving_s"], o["distance_m"], o["trips"]))
     return options, dict(failures)
 
@@ -248,10 +338,10 @@ def summarize(group, shift, rules, order, stops, solos, route, metrics, pairs, s
               f"Everyone shares the same {clock(group[0].target)} {'arrival deadline' if shift.morning else 'departure time'}.")
     reason = (f"{timing} Routes overlap by {components[1]:.0%} in the same direction. "
               f"The longest detour adds {max(x['extra_s'] for x in result)/60:.1f} min. "
-              f"Sharing saves {saving/1000:.2f} km across all riders.")
+              f"Distance vs separate rides: {-saving/1000:+.2f} km.")
     return dict(trips=sorted(r.trip for r in group), riders=result, stops=itinerary, score=score,
                 components=dict(zip("TRDPW", (round(x, 5) for x in components))),
                 weights=dict(zip("TRDPW", rules.weights)), reason=reason, capacity=shift.seats,
-                geometry=route["geometry"], driving_s=round(driving, 1), duration_s=round(elapsed, 1),
+                legs=route["legs"], geometry=route["geometry"], driving_s=round(driving, 1), duration_s=round(elapsed, 1),
                 start_s=start, finish_s=ceil(start+elapsed), distance_m=round(distance, 1),
                 saving_m=round(saving, 1), source="osrm")

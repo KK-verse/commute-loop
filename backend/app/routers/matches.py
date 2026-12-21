@@ -31,6 +31,9 @@ def _group_dto(db: Session, g: MatchGroup, viewer_id: str | None = None) -> dict
                        .order_by(MatchParticipant.pickup_order)).all()
     assignment = db.scalar(select(DriverAssignment).where(DriverAssignment.match_group_id == g.id))
     fares = {f.commuter_id: f for f in db.scalars(select(FareCalculation).where(FareCalculation.match_group_id == g.id))}
+    if viewer_id and g.engine_version == POOL_VERSION:
+        parts = [p for p in parts if p.commuter_id == viewer_id]
+        stops = [s for s in stops if s.commuter_id == viewer_id]
     return {
         "id": g.id, "status": g.status.value, "date": g.travel_date.isoformat() if g.travel_date else None,
         "direction": g.direction.value, "is_demo": g.is_demo, "score": g.score, "score_components": g.score_components,
@@ -55,7 +58,7 @@ def _group_dto(db: Session, g: MatchGroup, viewer_id: str | None = None) -> dict
                           "distance_km": fares[p.commuter_id].passenger_distance_km if p.commuter_id in fares else None,
                           "fare_is_simulated": fares[p.commuter_id].is_simulated if p.commuter_id in fares else None}
                          for p in parts],
-        "you": viewer_id, "shared": shared_dto(db, g),
+        "you": viewer_id, "shared": shared_dto(db, g, viewer_id),
         "my_trip": db.scalar(select(TripInstance.id).where(TripInstance.match_group_id == g.id,
                             TripInstance.commuter_id == viewer_id)) if viewer_id else None,
     }
@@ -63,6 +66,7 @@ def _group_dto(db: Session, g: MatchGroup, viewer_id: str | None = None) -> dict
 
 class Respond(BaseModel):
     accept: bool
+    revised_fingerprint: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class Decision(BaseModel):
@@ -92,6 +96,12 @@ def respond(group_id: str, body: Respond, user: User = Depends(require_role(Role
     if part.response != "pending" and g.engine_version == POOL_VERSION:
         raise HTTPException(409, "You already answered this proposal.")
     if body.accept:
+        if g.engine_version == POOL_VERSION:
+            slot = g.constraint_results["shared"]
+            trip = db.scalar(select(TripInstance.id).where(TripInstance.match_group_id == g.id,
+                                                            TripInstance.commuter_id == user.id))
+            if trip in slot.get("revisions", {}) and body.revised_fingerprint != slot["fingerprint"]:
+                raise HTTPException(409, "Review and explicitly accept your revised terms before continuing.")
         verify_hold(db, g)
         part.response = "accepted"
         try_confirm(db, g)

@@ -1,3 +1,4 @@
+import {cash} from "./views/finance.js";
 import * as L from "./vendor/leaflet.js";
 import { api } from "./api.js";
 import { html } from "./ui.js";
@@ -11,6 +12,7 @@ export const routePanel = html`<section class="road-preview" aria-label="Driving
     </div>
   </div>
   <div class="road-pair"></div>
+  <div class="road-cost"></div>
   <div class="road-detail" role="status"></div>
   <button type="button" class="road-retry" hidden>Retry route</button>
 </section>`;
@@ -23,6 +25,7 @@ export function routePreview(host, map, routing) {
   const names = panel.querySelector(".road-pair");
   const metrics = panel.querySelector(".road-metrics");
   const detail = panel.querySelector(".road-detail");
+  const cost = panel.querySelector(".road-cost");
   const retry = panel.querySelector(".road-retry");
   const buttons = panel.querySelectorAll("[data-drive]");
   let pair, key, line, direction = "outbound", timer, controller, generation = 0;
@@ -35,7 +38,7 @@ export function routePreview(host, map, routing) {
     controller?.abort();
     line?.remove();
     line = null;
-    metrics.textContent = detail.textContent = "";
+    cost.textContent = metrics.textContent = detail.textContent = "";
     retry.hidden = true;
     panel.classList.remove("road-error");
   }
@@ -59,6 +62,15 @@ export function routePreview(host, map, routing) {
     line = L.featureGroup([casing, paths]).addTo(map);
     paths.bringToFront();
     metrics.textContent = km + " km · ~" + minutes + " min";
+    const p = result.pricing;
+    if (p) {
+      const label = x => x ? (x.m/1000).toFixed(2)+" km · "+Math.round(x.s/60)+" min · "+cash(x.cost) : "Unavailable";
+      cost.innerHTML = html`<b>Demo solo fares</b>
+        <div>Outbound · ${label(p.outbound)}</div><div>Return · ${label(p.return)}</div>
+        ${p.daily!=null ? html`<strong>${cash(p.daily)} / day · ${cash(p.monthly)} / ${p.month} (${p.days} scheduled days)</strong>` : ""}
+        <details><summary>Pricing assumptions</summary>Base ${cash(p.rates.base)}, ${cash(p.rates.km)}/km, ${cash(p.rates.minute)}/min,
+        minimum ${cash(p.rates.minimum)}, extra ${cash(p.rates.extra)}. Full calendar month at the chosen weekdays.</details>`.s;
+    }
     const [start, end] = result.road_offsets_m;
     const provider = result.source === "osrm" ? "OSRM" : "GraphHopper";
     detail.textContent = provider + " · Recommended drive · No live traffic" +
@@ -75,7 +87,7 @@ export function routePreview(host, map, routing) {
         method: "POST", signal: abort.signal,
         body: {
           origin: coordinates(pair.from), destination: coordinates(pair.to),
-          pickup_zone: pair.home, direction, approved_host: approvedHost
+          pickup_zone: pair.home, fare_days:pair.days, direction, approved_host: approvedHost
         }
       });
       if (version !== generation) return;
@@ -85,6 +97,7 @@ export function routePreview(host, map, routing) {
       }
       draw(result);
       cache.set(direction, result);
+      if (result.opposite) cache.set(result.opposite.direction, {...result.opposite,pricing:result.pricing});
     } catch (error) {
       if (version !== generation) return;
       line?.remove();

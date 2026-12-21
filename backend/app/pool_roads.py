@@ -69,14 +69,14 @@ class Roads:
         return result
 
 
-def search(riders, shift, rules):
+def search(riders, shift, rules, *, manual=False):
     info = routing_info()
     if (not info["enabled"] or info["provider"] != "osrm" or
             (info["external_host"] and config.MATCH_PRIVATE_OSRM_HOST != info["external_host"])):
         raise HTTPException(503, "Shared rides require a configured private OSRM service.")
     try:
         with httpx.Client(trust_env=False, timeout=config.ROUTING_TIMEOUT_S) as client:
-            return optimize(riders, shift, rules, Roads(client))
+            return optimize(riders, shift, rules, Roads(client), manual=manual)
     except httpx.TimeoutException:
         raise HTTPException(504, "The road search timed out. Try again.") from None
     except httpx.HTTPError:

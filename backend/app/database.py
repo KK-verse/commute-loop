@@ -8,6 +8,7 @@ engine = create_engine(
     config.DATABASE_URL,
     connect_args={"check_same_thread": False} if _is_sqlite else {},
     pool_pre_ping=not _is_sqlite,
+    hide_parameters=config.HOSTED,
 )
 
 if _is_sqlite:

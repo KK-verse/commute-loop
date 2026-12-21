@@ -1,8 +1,11 @@
+import secrets
+from pydantic import BaseModel, Field, SecretStr
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from ..reservations import lock_writes
 from sqlalchemy.orm import Session
 
 from .. import config
@@ -25,9 +28,35 @@ def user_dto(u: User) -> dict:
             "onboarding_complete": onboarded, "is_demo": u.is_demo}
 
 
+class Invitation(BaseModel):
+    account: str = Field(max_length=20)
+    key: SecretStr = Field(max_length=256)
+
+
+@router.post("/invitation")
+def invitation(body: Invitation, db: Session = Depends(get_db)):
+    if not config.CLOUD_DEMO:
+        raise HTTPException(404, "Unavailable")
+    from ..demo import POOL_RIDERS
+    accounts = {name: (Role.commuter, f"+91900000030{i}")
+                for i, (name, *_) in enumerate(POOL_RIDERS, 1)}
+    accounts.update(driver=(Role.driver, "+919000000401"), admin=(Role.admin, normalise_phone(config.ADMIN_PHONE)))
+    role, phone = accounts.get(body.account, (Role.commuter, ""))
+    supplied = body.key.get_secret_value().encode()
+    if not secrets.compare_digest(supplied, config.DEMO_KEYS[role.value].encode()) or not phone:
+        raise HTTPException(401, "Invalid invitation.")
+    user = db.scalar(select(User).where(User.phone == phone, User.role == role, User.is_active.is_(True),
+                                       User.is_demo == (role != Role.admin)))
+    if not user:
+        raise HTTPException(401, "Invalid invitation.")
+    token, exp = issue_token(db, user)
+    return {"token": token, "expires_at": exp.isoformat(), "user": user_dto(user)}
+
+
 @router.post("/request-otp")
 def request_otp(body: OtpRequest, db: Session = Depends(get_db)):
     phone = normalise_phone(body.phone)
+    lock_writes(db)
     exists = db.scalar(select(User.id).where(User.phone == phone)) is not None
     if body.purpose == "register" and exists:
         raise HTTPException(409, "This number already has an account. Sign in instead.")
@@ -37,13 +66,17 @@ def request_otp(body: OtpRequest, db: Session = Depends(get_db)):
     recent = db.scalar(select(func.count(OtpCode.id)).where(OtpCode.phone == phone, OtpCode.created_at > window))
     if recent >= 5:
         raise HTTPException(429, "Too many codes requested. Wait a few minutes and try again.")
+    if config.HOSTED or not config.OTP_TEST_MODE:
+        raise HTTPException(503, "SMS delivery is not configured.")
+    db.execute(update(OtpCode).where(OtpCode.phone==phone, OtpCode.purpose==body.purpose,
+                                     OtpCode.consumed.is_(False)).values(consumed=True))
     code = generate_otp()
     db.add(OtpCode(phone=phone, code_hash=hash_otp(phone, code), purpose=body.purpose,
                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=config.OTP_TTL_MINUTES)))
     db.commit()
     resp = {"sent": True, "phone": phone, "expires_in_seconds": config.OTP_TTL_MINUTES * 60,
             "test_mode": config.OTP_TEST_MODE}
-    if config.OTP_TEST_MODE:
+    if config.OTP_TEST_MODE and not config.HOSTED:
         # TEST MODE ONLY: no SMS provider is configured, so the code is returned here. Clearly labelled in the UI.
         resp["test_otp"] = code
         resp["notice"] = "TEST OTP: no SMS provider is configured. This code is shown only in test mode."
@@ -71,6 +104,7 @@ def _consume_otp(db: Session, phone: str, code: str, purpose: str) -> None:
 @router.post("/register")
 def register(body: RegisterIn, db: Session = Depends(get_db)):
     phone = normalise_phone(body.phone)
+    lock_writes(db)
     if db.scalar(select(User.id).where(User.phone == phone)):
         raise HTTPException(409, "This number already has an account. Sign in instead.")
     if body.email and db.scalar(select(User.id).where(User.email == body.email)):
@@ -93,6 +127,7 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
 @router.post("/login")
 def login(body: LoginIn, db: Session = Depends(get_db)):
     phone = normalise_phone(body.phone)
+    lock_writes(db)
     user = db.scalar(select(User).where(User.phone == phone))
     if not user:
         raise HTTPException(404, "No account found for this number. Create one first.")

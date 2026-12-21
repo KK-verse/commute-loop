@@ -4,6 +4,31 @@ import { $, html, icon, logo, raw } from "../ui.js";
 const art = raw(`<svg class="bgmap" viewBox="0 0 520 300" aria-hidden="true"><path d="M20 40 C 120 60, 160 130, 240 160 S 400 230, 500 250" fill="none" stroke="#2e9e63" stroke-width="6" stroke-linecap="round"/><path d="M20 250 C 120 230, 180 200, 240 160" fill="none" stroke="#e8762b" stroke-width="4" stroke-dasharray="2 12" stroke-linecap="round"/><g fill="#fff"><circle cx="20" cy="40" r="10"/><circle cx="20" cy="250" r="10"/><circle cx="240" cy="160" r="10"/></g><rect x="486" y="236" width="28" height="28" rx="8" fill="#fff"/></svg>`);
 
 export function authView(root, mode, config, onDone) {
+  if (config.cloud_demo) {
+    root.innerHTML = html`<main class="auth-form" id="main"><form id="invite" class="box stack">
+      ${logo()}<h1>Private demonstration</h1>
+      <p>Use only fictional information. Accounts and simulated journeys are shared with invited testers.</p>
+      <label class="field">Demo account<select name="account">
+        ${["Aarav","Diya","Ishaan","Kavya","Meera","Rohan","driver","admin"].map(x => html`<option value="${x}">${x}</option>`)}
+      </select></label>
+      <label class="field">Invitation key<input name="key" type="password" required maxlength="256" autocomplete="off"></label>
+      <button class="btn block">Sign in</button><p role="alert"></p>
+    </form></main>`.s;
+    const form = $("#invite", root);
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(form));
+      form.elements.key.value = "";
+      try {
+        const r = await api("/auth/invitation", { method:"POST", body });
+        session.set(r.token,r.user);
+        onDone(r.user);
+      } catch (err) {
+        form.querySelector("[role=alert]").textContent = err.message;
+      }
+    };
+    return;
+  }
   const st = { mode, step: "phone", phone: "", role: new URLSearchParams(location.search).get("role") === "driver" ? "driver" : "commuter", name: "", email: "", testOtp: null, busy: false, error: "" };
 
   function paint() {

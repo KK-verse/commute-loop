@@ -38,7 +38,7 @@ export async function commute(me, config) {
       const canvas = host.querySelector(".book-canvas");
       const map = createMap(canvas, config.tiles);
       const route = routePreview(host, map, config.maps.routing);
-      route.set({ from: endpoints[0].point, to: endpoints[1].point, home: p.home.label, office: p.office.label });
+      route.set({ from: endpoints[0].point, to: endpoints[1].point, days:p.working_days, home: p.home.label, office: p.office.label });
       for (const {place, point} of endpoints) {
         placeMarker(place, point).bindPopup(place.name).addTo(map).getElement().classList.add("chosen");
       }

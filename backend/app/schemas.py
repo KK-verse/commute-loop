@@ -50,6 +50,7 @@ class RoutePreviewIn(BaseModel):
     pickup_zone: str | None = None
     direction: Literal["outbound", "return"] = "outbound"
     approved_host: str | None = None
+    fare_days: list[int] | None = Field(default=None, max_length=7)
 
     @model_validator(mode="after")
     def pilot_only(self):

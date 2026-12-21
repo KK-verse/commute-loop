@@ -111,6 +111,20 @@ async def preview(body, user_id):
     if info["external_host"] and body.approved_host != info["external_host"]:
         raise HTTPException(403, "Approve the configured routing service before sharing these points.")
     limit(user_id)
+    if getattr(body, "fare_days", None) is None:
+        return await _leg(body, info)
+    reverse = "return" if body.direction == "outbound" else "outbound"
+    async def optional_leg():
+        try:
+            return await _leg(body.model_copy(update={"direction": reverse}), info)
+        except HTTPException:
+            return None
+    result, other = await asyncio.gather(_leg(body, info), optional_leg())
+    result["opposite"] = other
+    return result
+
+
+async def _leg(body, info):
     points = [(p.latitude, p.longitude) for p in (body.origin, body.destination)]
     if body.direction == "return":
         points.reverse()

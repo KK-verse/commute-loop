@@ -8,10 +8,16 @@ import { commuterRoutes, commuterNav } from "./views/commuter.js";
 import { driverRoutes, driverNav } from "./views/driver.js";
 import { adminRoutes, adminNav } from "./views/admin.js";
 
+import {live as liveTrips} from "./views/live.js";
 const app = $("#app");
 const HOME = { commuter: "/app", driver: "/driver", admin: "/admin" };
 const NAVS = { commuter: commuterNav, driver: driverNav, admin: adminNav };
 const ROLE_TABLES = { commuter: commuterRoutes, driver: driverRoutes, admin: adminRoutes };
+for (const [role,home] of Object.entries(HOME)) {
+  const href=home+"/live";
+  NAVS[role].splice(1,0,{href,label:"Live trips",icon:"route"});
+  ROLE_TABLES[role][href]=liveTrips;
+}
 export const config = { demo_mode: false, otp_test_mode: false, routing_is_simulated: true, maps: {} };
 
 export function go(path, replace = false) {
@@ -33,6 +39,7 @@ function closeSheet() { document.querySelector(".sheet-back[data-nav]")?.remove(
 
 function shell(role, active, user, content) {
   const nav = NAVS[role];
+  const scope = role === "admin" ? "" : html`<span class="badge ${user.is_demo ? "orange" : "green"}">${user.is_demo ? "Demo Account" : "Regular Account"}</span>`;
   const link = (n) => html`<a href="${n.href}" data-link ${n.href === active ? html`aria-current="page"` : ""}>${icon(n.icon)}<span>${n.label}</span></a>`;
   const primary = nav.filter((n) => n.primary);
   const hasMore = nav.length > primary.length;
@@ -42,12 +49,12 @@ function shell(role, active, user, content) {
       ${logo(HOME[role])}
       <nav class="nav">${nav.map(link)}</nav>
       <div class="me">
-        <div class="small muted" style="padding:0 12px 10px"><strong style="color:var(--navy)">${user.full_name}</strong><br>${user.role === "admin" ? "Administrator" : user.role === "driver" ? "Driver" : "Commuter"}</div>
+        <div class="small muted" style="padding:0 12px 10px"><strong style="color:var(--navy)">${user.full_name}</strong><br>${user.role === "admin" ? "Administrator" : user.role === "driver" ? "Driver" : "Commuter"} ${scope}</div>
         <button class="btn ghost sm block" id="logout">${icon("logout")} Sign out</button>
       </div>
     </aside>
     <div class="main">
-      <div class="topbar">${logo(HOME[role])}<button class="btn ghost sm" id="logout2" aria-label="Sign out">${icon("logout")}</button></div>
+      <div class="topbar">${logo(HOME[role])}${scope}<button class="btn ghost sm" id="logout2" aria-label="Sign out">${icon("logout")}</button></div>
       <main id="main" class="page" tabindex="-1">${content}</main>
     </div>
     <nav class="bottom" aria-label="Main">
@@ -79,12 +86,12 @@ function match(table, path) {
   return null;
 }
 
-const livePages = new Set(["/driver","/driver/trips","/driver/route","/driver/requests",
+const livePages = new Set(["/app/fares","/driver/earnings","/admin/reports","/driver","/driver/trips","/driver/route","/driver/requests",
   "/admin","/admin/requests","/admin/matches","/admin/trips","/admin/drivers","/admin/commuters",
   "/app","/app/match","/app/trips"]);
 function watchPage(initial, generation) {
   let timer, controller;
-  const blocked = () => document.hidden || document.querySelector('[role="dialog"],.group-finder[inert]');
+  const blocked = () => document.hidden || document.querySelector('[role="dialog"],.group-finder[inert],details[open] #rates');
   async function check() {
     clearTimeout(timer);
     controller?.abort();
@@ -199,7 +206,8 @@ async function render() {
     const out = await route(me, config);
     if (my !== renderToken) return;
     const host = $("#main");
-    host.innerHTML = out.html.s;
+    const showLink = [HOME[me.role], HOME[me.role]+"/trips","/driver/route"].includes(path);
+    host.innerHTML = (showLink ? html`<div class="trip-shortcut"><a data-link href="${HOME[me.role]}/live">Live trips →</a></div>`.s : "") + out.html.s;
     const cleanup = out.mount?.(host, () => render(), go);
     const stop = live ? watchPage(revision,my) : null;
     disposeRoute = () => { stop?.(); if (typeof cleanup === "function") cleanup(); };

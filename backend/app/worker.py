@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from .database import SessionLocal, init_db
 from .models import RecurringPlan
+from .reservations import lock_writes
 from .services import generate_trip_instances
 from .pilot import pilot_plan
 
@@ -18,6 +19,7 @@ from .pilot import pilot_plan
 def run_once() -> int:
     created = 0
     with SessionLocal() as db:
+        lock_writes(db)
         for plan in db.scalars(select(RecurringPlan).where(pilot_plan(), RecurringPlan.is_active.is_(True))):
             created += generate_trip_instances(db, plan)
         db.commit()

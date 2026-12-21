@@ -1,3 +1,4 @@
+import { savings } from "./finance.js";
 import { sharedRide, mountRideMaps } from "../shared-ride.js";
 import { api } from "../api.js";
 import { $, $$, DAYS, confirmDialog, dayList, fmtDate, fmtTime, html, inr, schematicMap, simBadge, statusBadge, toast } from "../ui.js";
@@ -73,7 +74,7 @@ async function match(me,config) {
       <div class="row spread wrap"><strong>${g.status==="confirmed" ? "Assigned driver" : "Suggested driver"} · ${g.driver.name}</strong>
       <span class="muted">${g.vehicle.model} · ${g.vehicle.registration}</span></div>
       ${sharedRide(g.shared,g.my_trip)}
-      ${pending ? html`<div class="row wrap"><button class="btn" data-a="1">Accept this ride</button><button class="btn danger" data-a="0">Decline</button></div>` :
+      ${pending ? html`<div class="row wrap"><button class="btn" data-a="1">${g.shared.revisions?.[g.my_trip] ? "Accept revised terms" : "Accept this ride"}</button><button class="btn danger" data-a="0">Decline</button></div>` :
       html`<span class="badge green">You accepted</span>`}</article>`;
     return html`<article class="card stack" data-g="${g.id}">
       <div class="row spread wrap"><div><h3>${fmtDate(g.date, { weekday: "long", day: "numeric", month: "long" })}</h3><div class="muted">${g.direction === "morning" ? "Morning ride to the office" : "Evening ride home"}</div></div>
@@ -91,7 +92,9 @@ async function match(me,config) {
       $$("[data-a]", host).forEach((b) => b.addEventListener("click", async () => {
       const gid = b.closest("[data-g]").dataset.g, accept = b.dataset.a === "1";
       if (!accept && !(await confirmDialog({ title: "Decline this ride?", body: "We'll keep looking for another match for this trip.", confirmText: "Decline", danger: true }))) return;
-      try { const r = await api(`/commuter/proposals/${gid}/respond`, { method: "POST", body: { accept } }); toast(accept ? (r.group_status === "confirmed" ? "Ride confirmed." : "Accepted. Waiting for the others.") : "Declined."); rerender(); } catch (e) { toast(e.message, true); }
+      const proposal = props.find(g=>g.id===gid);
+      const revised = accept && proposal.shared?.revisions?.[proposal.my_trip];
+      try { const r = await api(`/commuter/proposals/${gid}/respond`, { method: "POST", body: { accept, revised_fingerprint: revised ? proposal.shared.fingerprint : undefined } }); toast(accept ? (r.group_status === "confirmed" ? "Ride confirmed." : "Accepted. Waiting for the others.") : "Declined."); rerender(); } catch (e) { toast(e.message, true); }
     })); return dispose; } };
 }
 
@@ -127,17 +130,13 @@ async function schedule() {
 }
 
 /* ------------------------------------------------------------------ Fares */
-async function fares() {
-  const props = await api("/commuter/proposals");
-  const mineAll = props.map((g) => ({ g, m: g.participants.find((x) => x.commuter_id === g.you) })).filter((x) => x.m && x.m.fare_inr != null);
-  if (!mineAll.length) return { title: "Fare and Savings", html: html`${head("Fare and Savings", "Your share of each shared ride, and what it saves compared with riding alone.")}<div class="card empty"><h3>No fare yet</h3><p>Your fare appears here when a ride is proposed to you. We don't show a fare we can't calculate.</p></div>` };
-  const sim = mineAll.some((x) => x.m.fare_is_simulated);
-  const daily = mineAll[0].m;
-  return { title: "Fare and Savings", html: html`${head("Fare and Savings", "Each rider pays in proportion to their own distance on the shared route.")}
-    ${sim ? html`<div class="notice" style="margin-bottom:16px"><span>${simBadge()} These fares use an assumed auto tariff (₹36 for the first 2 km, ₹18 per extra km). They are estimates, not live quotes.</span></div>` : ""}
-    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Distance</th><th>Riding alone</th><th>Your share</th><th>Saving</th></tr></thead><tbody>
-      ${mineAll.map(({ g, m }) => html`<tr><td>${fmtDate(g.date)}</td><td>${m.distance_km} km</td><td>${inr(m.solo_fare_inr)}</td><td><strong>${inr(m.fare_inr)}</strong></td><td>${inr(m.saving_inr)}</td></tr>`)}</tbody></table></div>
-    <div class="card" style="margin-top:18px"><h3>If every working day looked like this</h3><p class="muted" style="margin-top:6px">22 working days, a morning and evening ride at the same fare: about <strong>${inr(daily.saving_inr * 2 * 22)}</strong> saved in a month${sim ? " (simulated estimate)" : ""}. Real savings depend on who you ride with and verified route distances.</p></div>` };
+async function fares(){
+  const page=await savings();
+  const legacy=(await api("/commuter/proposals")).filter(g=>g.route_is_simulated);
+  if (legacy.length) page.html=html`${page.html}<div class="card"><h3>Separate simulated examples</h3>
+    ${legacy.map(g=>{const p=g.participants.find(r=>r.commuter_id===g.you);
+      return html`<p>${fmtDate(g.date)} · Solo ${inr(p.solo_fare_inr)} · Example share ${inr(p.fare_inr)} · Saving ${inr(p.saving_inr)}</p>`;})}</div>`;
+  return page;
 }
 
 /* ------------------------------------------------------------------ Profile */

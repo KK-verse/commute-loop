@@ -46,7 +46,14 @@ async function test(browser, width) {
     const response = await promise;
     assert.equal(response.status(), 200, await response.text());
     assert.match(response.headers()["cache-control"], /no-store/);
-    const route = await response.json();
+    const payload = await response.json();
+    const route = payload.direction === direction ? payload : payload.opposite;
+    const cost = payload.pricing[direction].cost;
+    const rate = payload.pricing.rates;
+    assert.equal(cost,Math.max(rate.minimum,Math.round(rate.base+rate.extra+
+      route.distance_meters*rate.km/1000+route.duration_seconds*rate.minute/60)));
+    assert.equal(payload.pricing.daily, payload.pricing.outbound.cost + payload.pricing.return.cost);
+    assert.equal(payload.pricing.monthly,payload.pricing.daily*payload.pricing.days);
     assert.equal(route.source, "osrm");
     assert.equal(route.direction, direction);
     assert.equal(route.traffic_aware, false);
@@ -77,9 +84,10 @@ async function test(browser, width) {
     const result = await verify(forward, "outbound");
     assert.equal(calls.length, before + 1);
     assert.equal(await p.innerText(".road-pair"), home + " → " + office);
-    const back = nextRoute();
+    const back = forward;
     await p.click('[data-drive=return]');
     const reversed = await verify(back, "return");
+    assert.equal(calls.length, before + 1);
     assert.equal(await p.innerText(".road-pair"), office + " → " + home);
     assert.notDeepEqual(reversed.geometry.coordinates, [...result.geometry.coordinates].reverse());
     console.log(width, home, office, result.distance_meters, result.duration_seconds, reversed.distance_meters, reversed.duration_seconds);
@@ -93,7 +101,7 @@ async function test(browser, width) {
   await p.click("#confirm");
   await p.waitForURL("**/app/commute");
   await verify(saved, "outbound");
-  const homeward = nextRoute();
+  const homeward = saved;
   await p.click('[data-drive=return]');
   await verify(homeward, "return");
   await p.click("main a[href='/app/book']");
@@ -124,12 +132,17 @@ async function test(browser, width) {
   await p.getByText("Retry route").waitFor();
   assert.equal(await path.count(), 0);
   assert(!/km|min/.test(await p.innerText(".road-metrics")));
+  assert.equal(await p.innerText(".road-cost"),"");
   const retried = nextRoute();
   await p.click(".road-retry");
   await verify(retried, "outbound");
   await p.click("#adjust");
   assert.equal(await path.count(), 0);
   await p.getByText(/OSM residential area/).waitFor();
+  await p.waitForFunction(() => {
+    const el=document.querySelector(".book-canvas"), rect=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.right-16,rect.top+20));
+  });
   const box = await p.locator(".book-canvas").boundingBox();
   await p.mouse.click(box.x + box.width - 16, box.y + 20);
   await p.getByText(/Outside this zone/).waitFor();

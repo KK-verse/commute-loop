@@ -481,3 +481,20 @@ class DismissedGroup(Base):
     __tablename__ = "dismissed_groups"
     driver_id: Mapped[str] = mapped_column(ForeignKey("driver_profiles.id"), primary_key=True)
     fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class Pricing(Base, Stamped):
+    __tablename__ = "pricing"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON)
+
+
+class RideExecution(Base, Stamped):
+    """One execution per confirmed dated group. Only the latest GPS fix is kept."""
+    __tablename__ = "ride_executions"
+    id: Mapped[str] = mapped_column(ForeignKey("match_groups.id"), primary_key=True)
+    phase: Mapped[str] = mapped_column(String(24), index=True)
+    mode: Mapped[str] = mapped_column(String(16))
+    version: Mapped[int] = mapped_column(Integer)
+    state: Mapped[dict] = mapped_column(JSON)
+    fix: Mapped[dict | None] = mapped_column(JSON, nullable=True)

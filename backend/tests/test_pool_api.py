@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(os.getenv("RUN_OSRM_TESTS") != "1", reason="Requ
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, request):
     from app import main, database, config
     from app.services import today_ist
     engine = create_engine(f"sqlite:///{tmp_path}/pool.db", connect_args={"check_same_thread": False})
@@ -24,6 +24,10 @@ def client(tmp_path, monkeypatch):
     for key, val in dict(DEMO_MODE=True, MATCHING_DEMO=True, OTP_TEST_MODE=True, ADMIN_PHONE="9000000000",
                          ROUTING_URL="http://127.0.0.1:5005", ROUTING_PROVIDER="osrm").items():
         monkeypatch.setattr(config, key, val)
+    if request.node.name == "test_five_riders_and_frozen_impact":
+        from app.demo import seed_pool
+        monkeypatch.setattr(main, "seed_demo", lambda db: None)
+        monkeypatch.setattr(main, "seed_pool", lambda db: seed_pool(db,include_alternative=False))
     day = today_ist()+timedelta(days=1)
     while day.weekday() >= 5:
         day += timedelta(days=1)
@@ -44,6 +48,31 @@ def login(c, suffix):
 
 def call(c, method="search", **kw):
     return c.post("/api/driver/groups/"+method, headers=c.driver, json={**c.shift, **kw})
+
+
+def test_admin_sees_out_of_area_edit_before_matching(client):
+    from app.pilot import PICKUPS, OFFICES, address
+
+    def location(p):
+        return dict(label=p["name"], address=address(p), latitude=p["point"][0],
+                    longitude=p["point"][1], confirmed=True)
+
+    admin = login(client, "000")
+    commuter = login(client, "303")
+    url = "/api/admin/commute-requests"
+    before = client.get(url, headers=admin).json()
+    old = next(row for row in before if row["commuter"].startswith("Ishaan"))
+    body = dict(full_name=old["commuter"], city="Noida", home=location(PICKUPS["Sector 93A"]),
+                office=location(OFFICES["Windsor Grand"]), arrival_time="09:00", departure_time="18:00",
+                working_days=list(range(5)), preferred_vehicle="taxi", max_extra_minutes=15)
+    assert client.put("/api/commuter/onboarding", headers=commuter, json=body).is_success
+    after = client.get(url, headers=admin).json()
+    assert len(after) == len(before)
+    assert after[0]["id"] == old["id"] and after[0]["updated_at"] > old["updated_at"]
+    assert after[0]["home"] == "Sector 93A"
+    search = call(client).json()
+    assert search["diagnostics"]["outside"] >= 1
+    assert all(c["name"] != old["commuter"] for c in search["candidates"])
 
 
 def results(c, **kw):
@@ -147,6 +176,14 @@ def test_two_drivers_cannot_claim_same_riders(client):
         second.service_areas = [{"name": "Sector 143"}, {"name": "Sector 137"}]
         second.available_days = list(range(7))
         db.commit()
+    # The second driver's seeded proposal may occupy the next weekday on weekends.
+    from app.models import MatchGroup
+    from datetime import date
+    with c.database() as db:
+        day = date.fromisoformat(c.shift["day"])
+        while day.weekday() >= 5 or db.scalar(select(MatchGroup.id).where(MatchGroup.travel_date == day)):
+            day += timedelta(days=1)
+        c.shift["day"] = day.isoformat()
     other = login(c, "201")
     picks = results(c)["options"][0]
     req = {**c.shift, "trips":picks["trips"]}
@@ -203,7 +240,6 @@ def test_matching_requires_private_provider_and_driver(client, monkeypatch):
          ("143", "Advant Navis Business Park", "11:00")]),
 ])
 def test_checkpoint_scenarios(client, case, rows):
-    import json
     from itertools import combinations
     from time import perf_counter
     import httpx
@@ -279,3 +315,142 @@ def test_expired_session_and_tab_isolation(client):
     assert c.get("/api/admin/matches",headers=second).status_code==403
     assert c.post("/api/auth/logout",headers=second).is_success
     assert c.get("/api/auth/me",headers=second).status_code==401
+
+
+def test_five_riders_and_frozen_impact(client):
+    from app.models import FareCalculation, TripInstance, TripStatus
+    from app.fares import Rates, quote, solo
+    from time import perf_counter
+    c=client
+    data=results(c)
+    assert len(data["candidates"])==5
+    o=data["options"][0]
+    assert len(o["riders"])==3 and sum(r["share"] for r in o["riders"])==o["gross"]
+    assert {r["name"].split()[0] for r in o["riders"]}=={"Aarav","Diya","Ishaan"}
+    print("FULL",o["score"],o["gross"],[(x["name"],x["share"],x["saving"],x["percent"]) for x in o["riders"]])
+    print([(s["type"],s["name"],s["eta"]) for s in o["stops"]])
+    ids={x["name"].split()[0]:x["trip"] for x in data["candidates"]}
+    for excluded,why in [("Rohan","detour"),("Meera","incompatible times")]:
+        assert results(c,trips=[ids["Aarav"],ids[excluded]])["rejected"][why]
+    rate=Rates()
+    start=perf_counter()
+    for i in range(1000):
+        solo(rate,12345,789)
+    t=perf_counter()
+    for i in range(1000):
+        quote(o,rate)
+    print("microseconds per fare", (t-start)*1000,(perf_counter()-t)*1000)
+    start=perf_counter()
+    alt=results(c,trips=o["trips"][:2])["options"][0]
+    print("recalc ms",(perf_counter()-start)*1000,alt["gross"])
+    assert alt["gross"]!=o["gross"]
+    gid=call(c,"accept",**choice(o)).json()["group_id"]
+    admin=login(c,"000")
+    people=[login(c,p) for p in ("301","302","303")]
+    assert c.post(f"/api/admin/matches/{gid}/decision",headers=admin,json={"decision":"approve"}).is_success
+    url="/api/admin/impact?demo=true&unit=day&day="+c.shift["day"]
+    assert c.get(url,headers=admin).json()["confirmed"]["matches"]==0
+    for h in people:
+        assert c.post(f"/api/commuter/proposals/{gid}/respond",headers=h,json={"accept":True}).is_success
+    changed=Rates(km=3500).model_dump()
+    for h in [people[0],c.driver]:
+        assert c.put("/api/admin/pricing",headers=h,json=changed).status_code==403
+    assert c.put("/api/admin/pricing",headers=admin,json=changed).is_success
+    assert c.get("/api/driver/earnings",headers=c.driver).json()[0]["gross"]==o["gross"]
+    assert c.get("/api/commuter/savings",headers=people[0]).json()["rows"][0]["share"]==o["riders"][0]["share"]
+    impact=c.get(url,headers=admin).json()
+    print("IMPACT",impact)
+    assert impact["drivers"]==1 and impact["commuters"]==5
+    assert impact["confirmed"]["avoided"]==2 and impact["confirmed"]["utilization"]==100
+    assert impact["confirmed"]["saving"]==sum(r["saving"] for r in o["riders"])
+    assert impact["completed"]["matches"]==0
+    with c.database() as db:
+        assert len(db.scalars(select(FareCalculation).where(FareCalculation.match_group_id==gid)).all())==3
+        trips=db.scalars(select(TripInstance).where(TripInstance.match_group_id==gid)).all()
+        trips[0].status=TripStatus.completed
+        db.commit()
+        assert c.get(url,headers=admin).json()["completed"]["matches"]==0
+        for trip in trips:
+            trip.status=TripStatus.completed
+        db.commit()
+        result=c.get(url,headers=admin).json()
+        assert result["confirmed"]["matches"]==0 and result["completed"]["matches"]==1
+        assert c.get("/api/commuter/savings",headers=people[0]).json()["completed"]==o["riders"][0]["saving"]
+        trips[0].status=TripStatus.cancelled
+        db.commit()
+        assert c.get(url,headers=admin).json()["completed"]["matches"]==0
+
+
+@pytest.mark.parametrize("decline", [False, True])
+def test_revised_ride_requires_explicit_consent(client, decline):
+    from app.models import RideHold
+    c = client
+    ids = {r["name"].split()[0]: r["trip"] for r in results(c)["candidates"]}
+    option = results(c, trips=[ids["Aarav"], ids["Rohan"]])["options"][0]
+    assert option["revisions"] and option["geometry"]["coordinates"]
+    assert any("Detour" in note or "distance" in note for notes in option["revisions"].values() for note in notes)
+    assert sum(r["share"] for r in option["riders"]) == option["gross"]
+    assert call(c, "accept", **choice(option)).status_code == 409
+    gid = call(c, "accept", propose_revisions=True, **choice(option)).json()["group_id"]
+    assert c.post(f"/api/admin/matches/{gid}/decision", headers=login(c, "000"),
+                  json={"decision": "approve"}).is_success
+    for name, suffix in sorted([("Aarav", "301"), ("Rohan", "306")], key=lambda x: ids[x[0]] in option["revisions"]):
+        auth = login(c, suffix)
+        url = f"/api/commuter/proposals/{gid}/respond"
+        body = {"accept": True}
+        if ids[name] in option["revisions"]:
+            assert c.post(url, headers=auth, json=body).status_code == 409
+            if decline:
+                assert c.post(url, headers=auth, json={"accept": False}).json()["group_status"] == "cancelled"
+                with c.database() as db:
+                    assert not db.scalar(select(RideHold.user_id).where(RideHold.match_group_id == gid))
+                return
+            body["revised_fingerprint"] = option["fingerprint"]
+        response = c.post(url, headers=auth, json=body)
+    assert response.json()["group_status"] == "confirmed"
+
+
+def test_manual_savings_warning_and_stale_terms(client, monkeypatch):
+    from dataclasses import replace
+    from app import config
+    from app.models import CommuteRequest, User
+
+    c = client
+    ids = [r["trip"] for r in results(c)["candidates"] if r["name"].startswith(("Aarav", "Diya"))]
+    # Make the recommendation threshold deliberately high in this isolated test.
+    monkeypatch.setattr(config, "MATCH_RULES", replace(config.MATCH_RULES, min_saving=.99))
+    assert not results(c)["options"]
+    manual = results(c, trips=ids)
+    assert manual["rejected"]["distance saving"]
+    option = manual["options"][0]
+    assert option["manual_only"] and not option["revisions"]
+    gid = call(c, "accept", **choice(option)).json()["group_id"]
+    admin = login(c, "000")
+    assert c.post(f"/api/admin/matches/{gid}/decision", headers=admin, json={"decision": "approve"}).is_success
+    url = f"/api/commuter/proposals/{gid}/respond"
+    assert c.post(url, headers=login(c, "301"), json={"accept": True}).is_success
+    with c.database() as db:
+        uid = db.scalar(select(User.id).where(User.phone.endswith("0302")))
+        request = db.scalar(select(CommuteRequest).where(CommuteRequest.commuter_id == uid))
+        request.max_extra_minutes = 1
+        db.commit()
+    assert c.post(url, headers=login(c, "302"), json={"accept": True}).status_code == 409
+    assert results(c)["active"]["status"] == "approved"
+
+
+def test_no_manual_quote_without_road_or_driver_window(client, monkeypatch):
+    from app.pool_roads import Roads
+    from app.models import User
+    from datetime import time
+
+    ids = results(client)["options"][0]["trips"][:2]
+    with monkeypatch.context() as patch:
+        patch.setattr(Roads, "route", lambda self, points: None)
+        missing = results(client, trips=ids)
+        assert not missing["options"] and missing["rejected"]["road access"]
+    with client.database() as db:
+        driver = db.scalar(select(User).where(User.phone.endswith("0401"))).driver_profile
+        driver.morning_start, driver.morning_end = time(8), time(8, 1)
+        db.commit()
+    short = results(client, trips=ids)
+    assert not short["options"] and short["rejected"]["driver window"]

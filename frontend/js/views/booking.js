@@ -75,7 +75,7 @@ export async function booking(me, config) {
   return {
     title,
     html: html`<div class="booking">
-      <header><div><span class="book-kicker">NOIDA PILOT</span><h1>${title}</h1></div>
+      <header><div><span class="book-kicker">NOIDA PILOT</span><h1>${title}</h1><small class="muted">${profile.full_name} · ${location.host}</small></div>
         <a data-link href="/app">Cancel</a></header>
       <div class="book-grid">
         <form class="book-form">
@@ -191,7 +191,7 @@ function mountBooking(host, config, pilot, profile, go) {
     if (editing) boundary = zones.layer(selected[pickup]).addTo(map);
     const showRoute = pair() && valid() && !editing;
     hint.hidden = !!showRoute;
-    route.set(showRoute ? { from: point(), to: selected[office].point, home: selected[pickup].name, office: selected[office].name } : null);
+    route.set(showRoute ? { from: point(), to: selected[office].point, days: [...form.querySelectorAll("[name=day]:checked")].map(x=>+x.value), home: selected[pickup].name, office: selected[office].name } : null);
     hint.textContent = editing ? "Drag the pin or tap inside the shaded area · " + zones.description(selected[pickup])
       : selected[pickup] && !valid() ? "Your saved pin is outside the current pilot area. Adjust it or choose another pickup."
       : selected[pickup] ? "Choose a blue office marker or search by name."
@@ -263,7 +263,7 @@ function mountBooking(host, config, pilot, profile, go) {
     editing = !editing;
     update();
     frame();
-    canvas.scrollIntoView({ block: "nearest" });
+    canvas.scrollIntoView({ block: "center", behavior: "instant" });
   };
   find("#show-all").onclick = () => { viewingAll = true; editing = false; update(); fit(all); };
   for (const place of Object.values(selected)) inputs[place.type](place);

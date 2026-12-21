@@ -1,4 +1,4 @@
-from datetime import time, timedelta
+from datetime import datetime, timezone, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import (CancellationRecord, CommutePreference, CommuteRequest, CommuterProfile, Direction,
                       DriverProfile, FareCalculation, LocationKind, MatchGroup, MatchParticipant, MatchStatus, Notification,
-                      RecurringPlan, RequestStatus, Role, SavedLocation, TripInstance, TripStatus, User, Vehicle)
+                      RecurringPlan, RequestStatus, RideExecution, Role, SavedLocation, TripInstance, TripStatus, User, Vehicle)
 from ..schemas import CommuterDetails, CommuterOnboardingIn, LocationIn, SkipIn
 from ..security import require_role
 from ..services import generate_trip_instances, pattern_for, today_ist
@@ -93,6 +93,7 @@ def save_onboarding(body: CommuterOnboardingIn, user: User = Depends(commuter_on
     req.arrival_deadline, req.evening_departure_time = body.arrival_time, body.departure_time
     req.travel_days, req.preferred_vehicle = body.working_days, body.preferred_vehicle
     req.max_extra_minutes, req.prefers_fixed_group = body.max_extra_minutes, body.prefers_fixed_group
+    req.updated_at = datetime.now(timezone.utc)
     req.status = RequestStatus.active
     db.add(req)
     db.flush()
@@ -196,10 +197,12 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
     # weekly schedule: Monday-Sunday of the current week
     monday = today - timedelta(days=today.weekday())
     week = []
+    week_rows = db.scalars(select(TripInstance).where(
+        pilot_trip(), TripInstance.commuter_id == user.id,
+        TripInstance.travel_date.between(monday, monday + timedelta(days=6)))).all()
     for i in range(7):
         d = monday + timedelta(days=i)
-        day_trips = db.scalars(select(TripInstance).where(pilot_trip(), TripInstance.commuter_id == user.id,
-                                                          TripInstance.travel_date == d)).all()
+        day_trips = [t for t in week_rows if t.travel_date == d]
         week.append({"date": d.isoformat(), "weekday": DAY_NAMES[i], "is_today": d == today,
                      "trips": [{"id": t.id, "direction": t.direction.value, "time": _t(t.target_time),
                                 "status": t.status.value} for t in day_trips]})
@@ -208,6 +211,8 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
                                pilot_group(), MatchGroup.status == MatchStatus.approved))
     shared = db.scalar(select(MatchGroup).join(MatchParticipant).where(
         MatchGroup.engine_version == POOL_VERSION, MatchParticipant.commuter_id == user.id,
+        MatchGroup.id.not_in(select(RideExecution.id).where(RideExecution.phase.in_(
+            ("completed","partial","cancelled","interrupted")))),
         MatchGroup.status.in_((MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)),
         MatchGroup.travel_date >= today).order_by(MatchGroup.travel_date, MatchGroup.direction.desc()))
     req = _active_request(db, user)
@@ -216,7 +221,7 @@ def dashboard(user: User = Depends(commuter_only), db: Session = Depends(get_db)
         "request_status": req.status.value if req else None,
         "next_trip": _trip_dto(db, nxt) if nxt else None,
         "pending_proposal": pending is not None,
-        "shared_group": ({**shared_dto(db, shared),
+        "shared_group": ({**shared_dto(db, shared, user.id),
                           "driver": db.get(DriverProfile, shared.driver_id).user.full_name,
                           "my_trip": db.scalar(select(TripInstance.id).where(
                               TripInstance.match_group_id == shared.id, TripInstance.commuter_id == user.id))}
@@ -255,6 +260,8 @@ def skip_trip(trip_id: str, body: SkipIn, user: User = Depends(commuter_only), d
     t = db.scalar(select(TripInstance).where(pilot_trip(), TripInstance.id == trip_id))
     if not t or t.commuter_id != user.id:
         raise HTTPException(404, "Trip not found.")
+    if t.match_group_id and db.get(RideExecution, t.match_group_id):
+        raise HTTPException(409, "Use live trip controls for this ride.")
     if t.status in (TripStatus.in_progress, TripStatus.completed, TripStatus.cancelled):
         raise HTTPException(409, "This trip can no longer be skipped.")
     if t.travel_date < today_ist():

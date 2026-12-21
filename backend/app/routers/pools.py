@@ -1,5 +1,5 @@
 """Driver-led searches. Only a freshly revalidated option can reserve real dated trips."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 import json
@@ -11,6 +11,9 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import config, pool_roads
 from ..database import get_db
+from ..fares import current as prices, quote
+from ..models import FareCalculation
+from decimal import Decimal
 from ..models import (AssignmentStatus, CommuteRequest, Direction, DismissedGroup, DriverAssignment,
                       MatchGroup, MatchParticipant, MatchStatus, RecurringPlan, RequestStatus, RideHold,
                       Role, Route, RouteStop, SavedLocation, TripInstance, TripStatus, User, Vehicle, Verification)
@@ -36,6 +39,7 @@ class Search(BaseModel):
 
 
 class Choice(Search):
+    propose_revisions: bool = False
     fingerprint: str = Field(min_length=64, max_length=64)
 
 
@@ -65,7 +69,7 @@ def active(db, uid, data):
     return db.get(MatchGroup, hold.match_group_id) if hold else None
 
 
-def collect(db, user, data):
+def collect(db, user, data, diagnostics=None, *, held=None):
     day = data.day
     if not today_ist() <= day <= today_ist()+timedelta(days=GENERATION_HORIZON_DAYS):
         raise HTTPException(422, "Select a date in the next two weeks.")
@@ -77,7 +81,7 @@ def collect(db, user, data):
             or (v.insurance_expiry and v.insurance_expiry < day)):
         raise HTTPException(403, "An approved driver and eligible vehicle are required for this date.")
     if db.scalar(select(MatchGroup.id).where(MatchGroup.driver_id == driver.id, MatchGroup.travel_date == day,
-                 MatchGroup.direction == data.direction, MatchGroup.status.in_(
+                 MatchGroup.direction == data.direction, MatchGroup.id != held, MatchGroup.status.in_(
                      (MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)))):
         raise HTTPException(409, "This driver already has a group for the selected shift.")
     am = data.direction == Direction.morning
@@ -94,12 +98,15 @@ def collect(db, user, data):
         raise HTTPException(422, f"Select distinct commuters within the {min(shift.seats, rules.size)}-seat search limit.")
     reserved = select(TripInstance.commuter_id).where(TripInstance.travel_date == day,
                    TripInstance.direction == data.direction, TripInstance.match_group_id.is_not(None))
+    if held:
+        reserved = reserved.where(TripInstance.match_group_id != held)
     query = (select(TripInstance, RecurringPlan, CommuteRequest, User)
              .join(RecurringPlan, RecurringPlan.id == TripInstance.plan_id)
              .join(CommuteRequest, CommuteRequest.id == RecurringPlan.request_id)
              .join(User, User.id == TripInstance.commuter_id)
              .where(pilot_trip(), TripInstance.travel_date == day, TripInstance.direction == data.direction,
-                    TripInstance.status == TripStatus.matching, TripInstance.match_group_id.is_(None),
+                    TripInstance.status == (TripStatus.proposed if held else TripStatus.matching),
+                    TripInstance.match_group_id == held,
                     TripInstance.commuter_id.not_in(reserved), RecurringPlan.is_active.is_(True),
                     RecurringPlan.direction == data.direction, RecurringPlan.start_date <= day,
                     RecurringPlan.commuter_id == User.id, CommuteRequest.commuter_id == User.id,
@@ -111,22 +118,33 @@ def collect(db, user, data):
     if data.trips:
         query = query.where(TripInstance.id.in_(data.trips))
     riders, seen = [], set()
+    outside = pickup = office_bad = days = 0
     for trip, plan, request, u in db.execute(query.limit(100)):
         target = request.arrival_deadline if am else request.evening_departure_time
         if (u.id in seen or (plan.end_date and plan.end_date < day) or day.weekday() not in plan.weekdays
                 or day.weekday() not in request.travel_days or not target or target != plan.target_time
                 or target != trip.target_time):
+            days += 1
             continue
         home = db.get(SavedLocation, request.home_location_id)
         office = db.get(SavedLocation, request.office_location_id)
-        if (home.user_id != u.id or office.user_id != u.id or not home.confirmed or not office.confirmed
-                or office.label not in OFFICES or home.label not in PICKUPS
-                or not driver_areas.intersection((home.label, office.label))):
+        if not home or home.user_id != u.id or not home.confirmed or home.label not in PICKUPS:
+            pickup += 1
+            continue
+        if not office or office.user_id != u.id or not office.confirmed or office.label not in OFFICES:
+            office_bad += 1
+            continue
+        if not driver_areas.intersection((home.label, office.label)):
+            outside += 1
             continue
         a = ((home.latitude, home.longitude) if home.pickup_latitude is None
              else (home.pickup_latitude, home.pickup_longitude))
         b = tuple(OFFICES[office.label]["point"])
-        if None in a or not supports_pickup(a, home.label) or distance_m(b, (office.latitude, office.longitude)) > 1:
+        if None in a or not supports_pickup(a, home.label):
+            pickup += 1
+            continue
+        if None in (office.latitude, office.longitude) or distance_m(b, (office.latitude, office.longitude)) > 1:
+            office_bad += 1
             continue
         seen.add(u.id)
         origin, destination = (home.label, office.label) if am else (office.label, home.label)
@@ -136,16 +154,27 @@ def collect(db, user, data):
                             60*request.max_travel_minutes if request.max_travel_minutes is not None else 86400))
         if len(riders) >= rules.pool:
             break
+    if diagnostics is not None:
+        if not riders and not data.trips:
+            same = select(TripInstance.id).where(pilot_trip(), TripInstance.is_demo == user.is_demo,
+                                                  TripInstance.direction == data.direction)
+            dated = same.where(TripInstance.travel_date == day)
+            diagnostics["assigned"] = bool(db.scalar(dated.where(TripInstance.match_group_id.is_not(None)).limit(1)))
+            diagnostics["other_days"] = bool(db.scalar(same.where(TripInstance.travel_date > today_ist(),
+                                                    TripInstance.travel_date != day,
+                                                    TripInstance.status == TripStatus.matching).limit(1)))
+        diagnostics.update(pickup=pickup, office=office_bad, days=days, outside=outside, areas=sorted(driver_areas), spread=rules.spread//60,
+                           shift_over=earliest >= seconds(end))
     if data.trips and len(riders) != len(data.trips):
         raise HTTPException(409, STALE)
     return v.id, shift, riders
 
 
-def check_overlaps(db, user, data, riders, options):
+def check_overlaps(db, user, data, riders, options, *, exclude=None):
     owners = {r.trip: r.uid for r in riders}
     held = db.execute(select(RideHold.user_id, MatchGroup.constraint_results)
                       .join(MatchGroup, MatchGroup.id == RideHold.match_group_id)
-                      .where(RideHold.travel_date == data.day,
+                      .where(RideHold.travel_date == data.day, RideHold.match_group_id != exclude,
                              RideHold.user_id.in_([user.id, *owners.values()]))).all()
     def available(o):
         ids = {user.id, *(owners[x] for x in o["trips"])}
@@ -154,16 +183,21 @@ def check_overlaps(db, user, data, riders, options):
     return [o for o in options if available(o)]
 
 
-def calculate(db, user, data):
+def calculate(db, user, data, diagnostics=None):
     limit(user.id)
-    vehicle_id, shift, riders = collect(db, user, data)
+    vehicle_id, shift, riders = collect(db, user, data, diagnostics)
     # Release the read transaction before making routing calls.
     db.rollback()
-    options, rejected = pool_roads.search(riders, shift, config.MATCH_RULES)
+    options, rejected = pool_roads.search(riders, shift, config.MATCH_RULES, manual=bool(data.trips))
     if data.trips:
         options = [o for o in options if o["trips"] == sorted(data.trips)]
-    options = check_overlaps(db, user, data, riders, options)
+    available = check_overlaps(db, user, data, riders, options)
+    if len(options) != len(available):
+        rejected["conflict"] = len(options) - len(available)
+    options = available
+    price = prices(db)
     for o in options:
+        quote(o, price)
         o.update(day=str(data.day), direction=data.direction.value, demo=user.is_demo)
         o["fingerprint"] = digest([user.id, vehicle_id, o])
     return vehicle_id, shift, riders, options, rejected
@@ -176,14 +210,17 @@ def recommendations(data: Search, response: Response, user=Depends(driver_only),
     if group:
         if user.driver_profile.verification_status != Verification.approved:
             raise HTTPException(403, "Your account needs approval before viewing shared routes.")
-        return {"active": shared_dto(db, group)}
-    _, shift, riders, options, rejected = calculate(db, user, data)
+        from ..models import RideExecution
+        run = db.get(RideExecution, group.id)
+        return {"active": shared_dto(db, group), "execution":run.phase if run else None}
+    diagnostics = {}
+    _, shift, riders, options, rejected = calculate(db, user, data, diagnostics)
     dismissed = set(db.scalars(select(DismissedGroup.fingerprint).where(
         DismissedGroup.driver_id == user.driver_profile.id)))
     visible = [o for o in options if key_for(data, o["trips"]) not in dismissed]
     candidates = [dict(trip=r.trip, name=r.name, origin=r.origin, destination=r.destination,
                        time=f"{r.target//3600:02}:{(r.target//60)%60:02}", extra=r.extra//60) for r in riders]
-    return dict(candidates=candidates, capacity=shift.seats, limit=min(shift.seats, config.MATCH_RULES.size),
+    return dict(candidates=candidates, diagnostics=diagnostics, capacity=shift.seats, limit=min(shift.seats, config.MATCH_RULES.size),
                 demo=user.is_demo, options=visible[:10], count=len(visible), rejected=rejected,
                 dismissed=len(options)-len(visible))
 
@@ -207,10 +244,12 @@ def accept(data: Choice, user=Depends(driver_only), db=Depends(get_db)):
     if not options or options[0]["fingerprint"] != data.fingerprint:
         raise HTTPException(409, STALE)
     option = options[0]
+    if bool(option.get("revisions")) != data.propose_revisions:
+        raise HTTPException(409, "Review the passenger changes and explicitly propose revised terms.")
     db.rollback()
     lock_writes(db)
     current, now, selected = collect(db, user, data)
-    if (current != vehicle or riders != selected or now.opens > option["start_s"]
+    if (option["rates"] != prices(db).model_dump() or current != vehicle or riders != selected or now.opens > option["start_s"]
             or shift != replace(now, opens=shift.opens) or not check_overlaps(db, user, data, riders, options)
             or db.get(DismissedGroup, (user.driver_profile.id, key_for(data, data.trips)))):
         raise HTTPException(409, STALE)
@@ -229,7 +268,7 @@ def reserve(db, user, data, option, selected, vehicle):
     group = MatchGroup(driver_id=user.driver_profile.id, vehicle_id=vehicle, travel_date=data.day,
                        direction=data.direction, capacity_used=len(selected), engine_version=POOL_VERSION,
                        is_demo=user.is_demo, score=option["score"], score_components=option["components"],
-                       constraint_results={"shared": shared}, explanation=option["reason"])
+                       constraint_results={"shared": shared, "inputs": digest([asdict(r) for r in selected])}, explanation=option["reason"])
     db.add(group)
     db.flush()
     db.add(DriverAssignment(match_group_id=group.id, driver_id=group.driver_id, status=AssignmentStatus.accepted,
@@ -247,6 +286,10 @@ def reserve(db, user, data, option, selected, vehicle):
                          eta=time.fromisoformat(stop["eta"])))
     for i, info in enumerate(option["riders"], 1):
         rider = people[info["trip"]]
+        db.add(FareCalculation(match_group_id=group.id, commuter_id=rider.uid,
+                passenger_distance_km=info["ride_m"]/1000, total_fare_inr=Decimal(option["gross"])/100,
+                share_inr=Decimal(info["share"])/100, solo_fare_inr=Decimal(info["solo_paise"])/100,
+                saving_inr=Decimal(info["saving"])/100, assumptions=option["rates"], is_simulated=True))
         trip = db.get(TripInstance, rider.trip)
         trip.match_group_id, trip.status = group.id, TripStatus.proposed
         db.add(MatchParticipant(match_group_id=group.id, commuter_id=rider.uid, request_id=rider.request,
@@ -262,6 +305,9 @@ def withdraw(gid: str, user=Depends(driver_only), db=Depends(get_db)):
     if (not g or g.driver_id != user.driver_profile.id or g.engine_version != POOL_VERSION
             or g.travel_date < today_ist() or g.status not in (MatchStatus.proposed, MatchStatus.approved, MatchStatus.confirmed)):
         raise HTTPException(409, "This ride cannot be withdrawn.")
+    from ..models import RideExecution
+    if db.get(RideExecution, gid):
+        raise HTTPException(409, "Use the live trip controls for a started ride.")
     release(db, g, "The driver withdrew. Your trip is open for matching again.")
     db.commit()
     return {"ok": True}

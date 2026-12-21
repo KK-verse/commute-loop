@@ -2,14 +2,14 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from .. import config
 from ..pilot import pilot_group, pilot_request, pilot_trip
 from ..database import get_db
 from ..reservations import lock_writes, release
 from ..models import (CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, RideHold, Role,
-                      SafetyIncident, TripInstance, TripStatus, User, Vehicle, Verification)
+                      SafetyIncident, SavedLocation, TripInstance, TripStatus, User, Vehicle, Verification)
 from ..schemas import VerificationDecision
 from ..security import require_role
 from ..services import audit, notify, today_ist
@@ -131,19 +131,24 @@ def decide(driver_id: str, body: VerificationDecision, admin: User = Depends(adm
 
 @router.get("/commute-requests")
 def commute_requests(_: User = Depends(admin_only), db: Session = Depends(get_db)):
-    from ..models import SavedLocation
+    home_row, office_row = aliased(SavedLocation), aliased(SavedLocation)
+    rows = (select(CommuteRequest, User, home_row, office_row)
+            .join(User, User.id == CommuteRequest.commuter_id)
+            .join(home_row, home_row.id == CommuteRequest.home_location_id)
+            .join(office_row, office_row.id == CommuteRequest.office_location_id)
+            .where(pilot_request()))
     out = []
-    for r in db.scalars(select(CommuteRequest).where(pilot_request()).order_by(CommuteRequest.created_at.desc()).limit(200)):
-        u, home, office = db.get(User, r.commuter_id), db.get(SavedLocation, r.home_location_id), \
-            db.get(SavedLocation, r.office_location_id)
+    for r, u, home, office in db.execute(rows):
+        latest = max(r.updated_at, home.updated_at, office.updated_at)
         out.append({"id": r.id, "created_at": r.created_at.isoformat(), "commuter": u.full_name,
+                    "updated_at": (latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)).isoformat(),
                     "home": home.label, "home_address": home.address,
                     "office": office.label, "office_address": office.address,
                     "arrival_deadline": r.arrival_deadline.strftime("%H:%M"),
                     "evening": r.evening_departure_time.strftime("%H:%M") if r.evening_departure_time else None,
                     "days": r.travel_days, "vehicle": r.preferred_vehicle, "max_extra_minutes": r.max_extra_minutes,
                     "status": r.status.value, "is_demo": r.is_demo})
-    return out
+    return sorted(out, key=lambda r: (r["updated_at"], r["id"]), reverse=True)
 
 
 @router.get("/trips")

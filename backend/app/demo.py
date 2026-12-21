@@ -177,7 +177,7 @@ POOL_RIDERS = [
 ]
 
 
-def seed_pool(db: Session):
+def seed_pool(db: Session, *, include_alternative=True):
     phones = [f"+91900000030{i}" for i in range(1, 7)] + ["+919000000401"]
     reg = "UP16POOL0001"
     if db.scalar(select(User.id).where(User.phone.in_(phones))) or db.scalar(
@@ -185,6 +185,8 @@ def seed_pool(db: Session):
         return
     days = [0, 1, 2, 3, 4]
     for phone, (name, zone, destination, delta, cap) in zip(phones, POOL_RIDERS):
+        if not include_alternative and name == "Kavya":
+            continue
         user = User(phone=phone, full_name=name + " (demo)", is_demo=True, role=Role.commuter,
                     phone_verified=True, onboarding_complete=True)
         db.add(user)

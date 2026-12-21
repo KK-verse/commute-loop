@@ -1,4 +1,5 @@
 """Short write transactions for the existing proposal, approval and trip lifecycle."""
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -28,20 +29,42 @@ def check_edit(db, uid):
     now = datetime.now(IST)
     upcoming = db.scalars(select(MatchGroup).join(RideHold).where(
         RideHold.user_id == uid, RideHold.travel_date >= today_ist()))
-    if any(g.travel_date > now.date() or g.constraint_results["shared"]["finish_s"] >
-           now.hour*3600 + now.minute*60 + now.second for g in upcoming):
+    from .models import RideExecution
+    for g in upcoming:
+        run = db.get(RideExecution,g.id)
+        if run and run.phase in ("completed","partial","interrupted","cancelled"):
+            continue
+        if not run and g.travel_date == now.date() and g.constraint_results["shared"]["finish_s"] <= (
+                now.hour*3600 + now.minute*60 + now.second):
+            continue
         raise HTTPException(409, "You have an upcoming shared ride. Skip or withdraw it before changing your schedule or preferences.")
 
 
-def shared_dto(db, group):
+def shared_dto(db, group, viewer=None):
     if not group or group.engine_version != POOL_VERSION:
         return None
     route = db.scalar(select(Route).where(Route.match_group_id == group.id))
-    return {**group.constraint_results["shared"], "geometry": json.loads(route.geometry_polyline),
+    data = {**group.constraint_results["shared"], "geometry": json.loads(route.geometry_polyline),
             "status": group.status.value, "group_id": group.id, "demo": group.is_demo}
+    if viewer:
+        mine = db.scalar(select(TripInstance.id).where(TripInstance.match_group_id == group.id,
+                                                        TripInstance.commuter_id == viewer))
+        data["geometry"]["coordinates"] = [[round(x,3),round(y,3)] for x,y in data["geometry"]["coordinates"]]
+        data["stops"] = [x if x["trip"] == mine else dict(x, lat=round(x["lat"],3),
+                         lng=round(x["lng"],3), name="Shared stop") for x in data["stops"]]
+        data["riders"] = [r if r["trip"] == mine else dict(r,name="Other rider") for r in data["riders"]]
+        data["revisions"] = {k:v for k,v in data.get("revisions",{}).items() if k == mine}
+    return data
 
 
 def release(db, group, reason):
+    from .models import RideExecution
+    run = db.get(RideExecution, group.id)
+    if run:
+        if run.phase not in ("completed", "partial", "cancelled", "interrupted"):
+            from .routers.execution import terminate
+            terminate(db, group, run, "driver unavailable")
+        return
     group.status = MatchStatus.cancelled
     db.execute(delete(RideHold).where(RideHold.match_group_id == group.id))
     assignment = db.scalar(select(DriverAssignment).where(DriverAssignment.match_group_id == group.id))
@@ -69,3 +92,20 @@ def verify_hold(db, group):
             or datetime.combine(group.travel_date, datetime.min.time(), IST) + timedelta(
                 seconds=slot["start_s"]) <= datetime.now(IST)):
         raise HTTPException(409, "This shared ride has changed or expired. Release it and run a new search.")
+
+    # Repeat eligibility checks under the write lock against the reserved trips.
+    # The existing immutable route and quote remain binding even if rates change.
+    if "inputs" in group.constraint_results:
+        from .routers.pools import Search, collect, digest, check_overlaps
+        data = Search(day=group.travel_date, direction=group.direction, trips=slot["trips"])
+        current, shift, riders = collect(db, driver.user, data, held=group.id)
+        snapshot = shared_dto(db, group)
+        for key in ("status", "group_id", "fingerprint"):
+            snapshot.pop(key)
+        if (current != group.vehicle_id or driver.user.is_demo != group.is_demo
+                or shift.opens > slot["start_s"] or shift.closes < slot["finish_s"]
+                or digest([asdict(r) for r in riders]) != group.constraint_results["inputs"]
+                or digest([driver.user_id, current, snapshot]) != slot["fingerprint"]
+                or sum(r["share"] for r in slot["riders"]) != slot["gross"]
+                or not check_overlaps(db, driver.user, data, riders, [slot], exclude=group.id)):
+            raise HTTPException(409, "The held ride changed. Release it and review a fresh route.")

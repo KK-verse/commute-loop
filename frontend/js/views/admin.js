@@ -1,3 +1,4 @@
+import { reports, cash } from "./finance.js";
 import { sharedRide, mountRideMaps } from "../shared-ride.js";
 import { api } from "../api.js";
 import { $, $$, confirmDialog, dayList, fmtDate, fmtTime, html, inr, schematicMap, simBadge, statusBadge, toast } from "../ui.js";
@@ -12,7 +13,7 @@ export const adminNav = [
   { href: "/admin/matches", label: "Match Management", short: "Matches", icon: "swap", primary: true },
   { href: "/admin/trips", label: "Trips", icon: "list" },
   { href: "/admin/reassignment", label: "Reassignment", icon: "alert" },
-  { href: "/admin/reports", label: "Reports", icon: "doc" },
+  { href: "/admin/reports", label: "Pilot impact", icon: "doc" },
   { href: "/admin/technology-demo", label: "Technology Demo", icon: "map" },
   { href: "/admin/settings", label: "Settings", icon: "settings" },
 ];
@@ -23,9 +24,16 @@ const table = (cols, rows) => html`<div class="table-wrap"><table><thead><tr>${c
 const nothing = (t, p) => html`<div class="card empty"><h3>${t}</h3><p>${p}</p></div>`;
 
 async function overview() {
-  const o = await api("/admin/overview");
+  const [o,actual]=await Promise.all([api("/admin/overview"),api("/admin/impact")]);
+  const datasets=[["Regular accounts",actual]];
+  if (o.demo_mode || o.metrics.total_commuters.demo) datasets.push(["Demo accounts",await api("/admin/impact?demo=true")]);
   const M = [["total_commuters", "Commuters"], ["registered_drivers", "Registered drivers"], ["pending_driver_verifications", "Pending driver verifications"], ["active_commute_requests", "Active commute requests"], ["proposed_matches", "Proposed matches"], ["confirmed_trips", "Confirmed trips"], ["cancelled_trips", "Cancelled or skipped trips"], ["unassigned_trips", "Unassigned trips"]];
   return { title: "Overview", html: html`${head("Overview", "Live counts from the database. Simulated demo records are counted separately.")}
+    <p style="margin-bottom:12px"><a class="link" href="/admin/requests" data-link>View all commute requests</a> · ${location.host}</p>
+    <section class="card stack" style="margin-bottom:16px"><h3>This month · estimated impact of confirmed rides</h3>
+    ${datasets.map(([label,d])=>html`<div><b>${label}</b> · ${d.confirmed.matches} rides · ${d.confirmed.utilization.toFixed(0)}% seats used
+      <p class="small muted">${cash(d.confirmed.saving)} commuter savings · ${d.confirmed.km.toFixed(2)} vehicle km saved · ${d.confirmed.kg.toFixed(2)} kg CO₂ avoided</p></div>`)}
+    <a class="btn ghost" data-link href="/admin/reports">Pilot impact and demo pricing</a></section>
     ${o.demo_mode ? html`<div class="notice" style="margin-bottom:16px"><span>${simBadge("Demo mode")} Demonstration users, routes and fares are labelled as simulated. Counts show how many of each are simulated.</span></div>` : ""}
     <div class="stats">${M.map(([k, l]) => { const m = o.metrics[k]; return html`<div class="stat"><div class="v">${m.total}</div><div class="l">${l}</div>${m.demo ? html`<div class="s">${m.demo} simulated, ${m.real} real</div>` : ""}</div>`; })}</div>
     ${o.open_incidents ? html`<div class="notice red" style="margin-top:16px">${o.open_incidents} safety report${o.open_incidents > 1 ? "s" : ""} open.</div>` : ""}
@@ -63,9 +71,12 @@ async function vehicles() {
     })) };
 }
 
+let requestScope = "all";
 async function requests() {
-  const list = await api("/admin/commute-requests");
-  return { title: "Commute Requests", html: html`${head("Commute Requests", `${list.length} on file. Refreshes when records change.`)}${list.length ? table(["Created", "Commuter", "From", "To", "Arrive by", "Return", "Days", "Vehicle", "Extra time", "Status"], list.map((r) => html`<tr><td>${r.created_at ? new Date(r.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "–"}</td><td><strong>${r.commuter}</strong> ${r.is_demo ? simBadge() : ""}</td><td title="${r.home_address || ""}">${r.home}</td><td title="${r.office_address || ""}">${r.office}</td><td>${fmtTime(r.arrival_deadline)}</td><td>${r.evening ? fmtTime(r.evening) : "–"}</td><td>${dayList(r.days)}</td><td>${r.vehicle}</td><td>${r.max_extra_minutes} min</td><td>${r.status}</td></tr>`)) : nothing("No requests yet", "Requests appear when commuters finish setting up.")}`,
+  const records = await api("/admin/commute-requests");
+  const list = records.filter(r => requestScope==="all" || r.is_demo===(requestScope==="demo"));
+  return { title: "Commute Requests", html: html`${head("Commute Requests", `${list.length} of ${records.length} Noida requests · ${location.host}. Edits update the existing request. All match statuses included.`)}<div class="row wrap" style="margin-bottom:14px"><label>Account scope<select id="request-scope">${[["all","All accounts"],["demo","Demo accounts"],["regular","Regular accounts"]].map(([v,label])=>html`<option value="${v}" ${requestScope===v?"selected":""}>${label}</option>`)}</select></label><button id="refresh-requests" class="btn ghost">Refresh</button></div>${list.length ? table(["Last saved (IST)", "Commuter", "From", "To", "Arrive by", "Return", "Days", "Vehicle", "Extra time", "Status"], list.map((r) => html`<tr><td>${r.updated_at ? new Date(r.updated_at).toLocaleString("en-IN", { timeZone:"Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second:"2-digit" }) : "–"}</td><td><strong>${r.commuter}</strong> ${r.is_demo ? simBadge() : ""}</td><td title="${r.home_address || ""}">${r.home}</td><td title="${r.office_address || ""}">${r.office}</td><td>${fmtTime(r.arrival_deadline)}</td><td>${r.evening ? fmtTime(r.evening) : "–"}</td><td>${dayList(r.days)}</td><td>${r.vehicle}</td><td>${r.max_extra_minutes} min</td><td>${r.status}</td></tr>`)) : nothing("No requests yet", "Check the account scope and make sure the commuter used this same site.")}`,
+    mount(host,rerender){ $("#request-scope",host).onchange=e=>{requestScope=e.target.value;rerender();}; $("#refresh-requests",host).onclick=rerender; }
   };
 }
 
@@ -97,7 +108,7 @@ async function trips() {
 }
 
 const reassignment = async () => ({ title: "Reassignment", html: html`${head("Reassignment", "Trips that lost their driver and need a replacement.")}${nothing("Nothing to reassign", "When a driver cancels, affected trips appear here with replacement options. Automatic re-matching arrives with the matching engine.")}` });
-const reports = async () => ({ title: "Reports", html: html`${head("Reports", "Operational analytics.")}${nothing("Reports start after the first trips", "We won't chart numbers that don't exist yet. Completed trips, punctuality and fare data will feed this page during the pilot.")}` });
+
 
 async function settings() {
   const c = await api("/config");

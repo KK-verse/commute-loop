@@ -26,15 +26,16 @@ TILE_CREDIT = os.getenv("TILE_CREDIT", "")
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'commuteloop.db'}")
 if DATABASE_URL.startswith(("postgres://", "postgresql://")):
     DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL.split("://", 1)[1]
-HOSTED = _bool("RENDER", False)
+HOSTED = _bool("RENDER", False) or os.getenv("APP_ENV","").lower() in ("production","prod")
+LOCAL_DEV = os.getenv("APP_ENV","").lower() in ("development","test") and not HOSTED
 JWT_SECRET = os.getenv("JWT_SECRET") or ("" if HOSTED else secrets.token_hex(32))
 if HOSTED and len(JWT_SECRET) < 32:
     raise ValueError("Configure a strong JWT_SECRET before hosting.")
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "12"))
-OTP_TEST_MODE = _bool("OTP_TEST_MODE", not HOSTED)
+OTP_TEST_MODE = LOCAL_DEV and _bool("OTP_TEST_MODE", False)
 OTP_TTL_MINUTES = 5
 OTP_MAX_ATTEMPTS = 5
-DEMO_MODE = _bool("DEMO_MODE", not HOSTED)
+DEMO_MODE = not HOSTED and _bool("DEMO_MODE", LOCAL_DEV)
 ADMIN_PHONE = os.getenv("ADMIN_PHONE", "+919000000000")
 ADMIN_NAME = os.getenv("ADMIN_NAME", "CommuteLoop Admin")
 # Routing is independent of the Leaflet tile service.
@@ -58,3 +59,23 @@ MATCH_RULES = Rules(
     proximity=int(os.getenv("MATCH_PROXIMITY_M", "8000")), tolerance=int(os.getenv("MATCH_OVERLAP_M", "35")),
     dwell=int(os.getenv("MATCH_STOP_S", "30")), min_saving=float(os.getenv("MATCH_MIN_SAVING", ".05")),
     pool=int(os.getenv("MATCH_POOL", "8")), size=int(os.getenv("MATCH_GROUP_SIZE", "3")))
+
+# Explicit local sandbox opt-in. Simulation also requires demo accounts.
+CLOUD_DEMO = HOSTED and _bool("CLOUD_DEMO", False)
+ALLOW_SIMULATION = CLOUD_DEMO or (_bool("ALLOW_SIMULATION", False) and LOCAL_DEV)
+DEMO_KEYS = {}
+if HOSTED:
+    from sqlalchemy.engine import make_url
+    db_url = make_url(DATABASE_URL)
+    if (db_url.get_backend_name() != "postgresql" or not db_url.host
+            or db_url.query.get("sslmode") not in ("require", "verify-ca", "verify-full")):
+        raise ValueError("Hosting requires a TLS PostgreSQL connection.")
+if CLOUD_DEMO:
+    DEMO_KEYS = {role: os.environ["DEMO_" + role.upper() + "_KEY"]
+                 for role in ("admin", "driver", "commuter")}
+    if (any(len(k) < 32 or not k.isascii() for k in DEMO_KEYS.values())
+            or len({JWT_SECRET, *DEMO_KEYS.values()}) != 4):
+        raise ValueError("Use separate random role keys and signing secret (32+ characters).")
+    ADMIN_PHONE = "+919000000000"
+    if ROUTING_PROVIDER != "osrm" or ROUTING_URL != "http://127.0.0.1:5005":
+        raise ValueError("Demo requires the in-container OSRM process.")

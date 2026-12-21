@@ -38,6 +38,18 @@ async function verify(p) {
 (async()=>{
   const browser = await chromium.launch();
   try {
+    const booking = await login(browser,"301",390);
+    await booking.goto(base+"/app/book");
+    for(const [field,value] of [["Residential","Sector 143"],["Corporate","Windsor Grand"]]){
+      await booking.fill("#"+field,value);
+      await booking.press("#"+field,"Enter");
+    }
+    await booking.locator(".road-cost").filter({hasText:"241.72"}).waitFor();
+    assert.match(await booking.innerText(".road-cost"),/Return.*₹/);
+    await booking.getByText("Review commute",{exact:false}).first().click();
+    await booking.click("#confirm");
+    await booking.waitForURL(/app\/commute/);
+    await booking.close();
     for (const width of [320,390,1360]) {
       const d=await login(browser,"401",width);
       await d.waitForSelector("#take-group");
@@ -59,6 +71,7 @@ async function verify(p) {
       await d.click(".ride-breakdown summary");
       assert.equal(await d.locator(".ride-details").count(),3);
       if (width===320) {await d.close(); console.log("PASS 320px driver route"); continue;}
+      assert.match(await d.innerText(".money-panel"),/308.25/);
       const first=await d.getAttribute("[data-ride]","data-ride");
       await d.selectOption("#ride-alternatives","1");
       assert.notEqual(await d.getAttribute("[data-ride]","data-ride"),first);
@@ -73,14 +86,30 @@ async function verify(p) {
         await d.click("#recalculate");
       }
       await pick(["Aarav","Meera"]);
-      await d.getByText("The office times are too far apart.").waitFor();
+      await d.getByText("The office times are too far apart.",{exact:false}).waitFor();
+      await d.waitForSelector("#propose-group");
+      await verify(d);
+      await d.waitForSelector(".ride-compare");
+      assert.match(await d.locator(".ride-note").first().innerText(),/Revised terms/);
       assert.equal(await d.locator("#take-group").count(),0);
       await d.click("#choose-riders");
       await pick(["Diya","Aarav"]);
       await d.waitForSelector("#take-group");
       await verify(d);
       assert.match(await d.innerText(".shared-heading"),/2\/3 seats/);
-      await d.click("#all-groups");
+      assert.doesNotMatch(await d.innerText(".money-panel"),/308.25/);
+      if (width===390) {
+        assert.equal(await d.innerText("#take-group"),"Proceed with Selected Group");
+        await d.click("#take-group");
+        await d.getByText("Awaiting admin review",{exact:true}).waitFor();
+        await d.click("#withdraw-group");
+        await d.click("[role=dialog] [data-r='1']");
+        await d.waitForSelector("#take-group");
+        console.log("PASS lower-ranked pair reserved and withdrawn");
+      } else {
+        await d.click("#all-groups");
+        await d.waitForSelector("#take-group");
+      }
       await d.click("[data-shift=evening]");
       await d.waitForSelector("#take-group");
       assert.match(await d.innerText(".shared-heading"),/Homebound/);
@@ -89,7 +118,7 @@ async function verify(p) {
         await d.click("[role=dialog] [data-r='1']");
         await d.waitForFunction(()=>document.querySelector(".ride-pool")?.textContent.includes("9 feasible"));
         await d.close();
-        console.log("PASS mobile alternatives, manual modification, infeasible group, evening rejection");
+        console.log("PASS mobile alternatives, manual modification, revised preview, evening rejection");
         continue;
       }
       await d.route("**/api/driver/groups/search",r=>r.fulfill({status:503,json:{detail:"Routing offline"}}),{times:1});
@@ -105,20 +134,48 @@ async function verify(p) {
       await verify(a);
       await a.click("article:has([data-ride]) [data-m=approve]");
       await a.getByText("Awaiting rider responses",{exact:true}).waitFor();
+      await a.goto(base+"/admin/reports");
+      await a.selectOption("[name=dataset]","true");
+      await a.click("#impact button");
+      await a.getByText(/Synthetic demo ·/).waitFor();
+      let last;
       for (const suffix of ["301","302","303"]) {
         const r=await login(browser,suffix,390);
         await verify(r);
         await r.click("a[href='/app/match']:has-text('Review shared rides')");
         await r.waitForSelector("[data-a='1']");
         await verify(r);
+        assert.match(await r.innerText(".money-panel"),/Proposed fare.*₹/);
+        if(suffix==="303") last=Date.now();
         await r.click("[data-a='1']");
         await r.getByText("You accepted",{exact:true}).waitFor();
         if (suffix==="303") {
+          console.log("confirmation to commuter",Date.now()-last);
+          await a.getByText("₹343.91",{exact:true}).waitFor();
+          assert.match(await a.innerText("main"),/100%/);
+          await r.goto(base+"/app/fares");
+          await r.getByText("Projected savings").waitFor();
+          assert.match(await r.innerText("main"),/124.12/);
+          assert(await r.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
           await r.goto(base+"/app");
+          await r.getByText(/Agreed fare/).waitFor();
           await r.getByText(/Assigned driver · Nikhil/).waitFor();
         }
         await r.close();
       }
+      await a.setViewportSize({width:390,height:850});
+      assert(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+      await a.click("details.card summary");
+      await a.fill("#rates [name=base]","45");
+      const changed=a.waitForResponse(x=>x.url().endsWith("/admin/pricing") && x.request().method()==="PUT");
+      await a.click("#rates button");
+      assert.equal((await changed).status(),200);
+      await a.waitForSelector("#rates [name=base]",{state:"attached"});
+      await a.waitForFunction(()=>document.querySelector('#rates [name=base]')?.value==="45");
+      await d.goto(base+"/driver/earnings");
+      await d.getByText(/Gross ₹308.25/).waitFor();
+      await d.goto(base+"/driver");
+      await d.waitForSelector("#refresh-groups");
       await d.click("#refresh-groups");
       await d.locator("#ride-options").getByText("Confirmed",{exact:true}).waitFor();
       await d.goto(base+"/driver/route");
