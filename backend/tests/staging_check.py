@@ -61,6 +61,9 @@ def act(action, actor=None, **kw):
     return api(actor or driver, ride+"/actions", dict(action=action, version=api(driver,ride)["version"],**kw))
 
 with TestClient(app) as c:
+    for path in ("/driver", "/js/main.js", "/js/views/driver.js", "/js/views/groups.js"):
+        response = c.get(path)
+        assert response.is_success and response.headers["cache-control"] == "no-cache"
     assert api({}, "ready")["status"]=="ready"
     assert not api({}, "config")["otp_test_mode"]
     assert c.post("/api/auth/request-otp",json={}).status_code==403

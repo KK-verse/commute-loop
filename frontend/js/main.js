@@ -5,7 +5,7 @@ import { authView } from "./views/auth.js";
 import { getPilot } from "./noida.js";
 import { onboarding } from "./views/onboarding.js";
 import { commuterRoutes, commuterNav } from "./views/commuter.js";
-import { driverRoutes, driverNav } from "./views/driver.js";
+import { driverRoutes, driverNav } from "./views/driver.js?v=rides-ecb5dec";
 import { adminRoutes, adminNav } from "./views/admin.js";
 
 import {live as liveTrips} from "./views/live.js";

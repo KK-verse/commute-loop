@@ -27,6 +27,9 @@ class ApiGuard:
                 headers["Content-Security-Policy"]="frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
                 if path.startswith("/api/"):
                     headers["Cache-Control"]="private, no-store"
+                elif path.startswith("/js/") or headers.get("content-type", "").startswith("text/html"):
+                    # Revalidate module imports and the app shell on navigation after a deploy.
+                    headers["Cache-Control"]="no-cache"
             await send(message)
         if not path.startswith("/api/") or scope["method"] in ("GET","HEAD","OPTIONS"):
             return await self.app(scope,receive,secure)

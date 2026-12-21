@@ -1,5 +1,5 @@
 import { earnings } from "./finance.js";
-import { groupFinder, mountFinder } from "./groups.js";
+import { groupFinder, mountFinder } from "./groups.js?v=rides-ecb5dec";
 import { sharedRide, stages, mountRideMaps } from "../shared-ride.js";
 import { api } from "../api.js";
 import { $, $$, DAYS, dayList, fmtDate, fmtTime, html, schematicMap, simBadge, toast } from "../ui.js";
