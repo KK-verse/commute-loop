@@ -22,12 +22,13 @@ FROM base
 WORKDIR /srv
 COPY backend/cloud-requirements.txt .
 RUN python3 -m venv /venv && /venv/bin/pip install --no-cache-dir -r cloud-requirements.txt && /venv/bin/pip check
-COPY --from=graph /graph/noida.osrm* /graph/
+COPY --from=graph --chown=65534:65534 /graph/noida.osrm* /graph/
 COPY backend/app backend/app
 COPY db/postgis_extras.sql db/
 COPY frontend frontend
 COPY cloud/start.sh /srv/start.sh
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APP_ENV=production CLOUD_DEMO=true ROUTING_URL=http://127.0.0.1:5005 ROUTING_PROVIDER=osrm
 USER 65534:65534
+RUN test -r /graph/noida.osrm.fileIndex && test -r /srv/backend/app/main.py
 EXPOSE 10000
 CMD ["bash", "/srv/start.sh"]
