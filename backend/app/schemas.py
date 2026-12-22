@@ -76,6 +76,9 @@ class CommuterDetails(BaseModel):
 
 
 class CommuterOnboardingIn(CommuterDetails):
+    preserve_bookings: bool = False
+    expected_request: str | None = None
+    expected_update: str | None = None
     city: Literal["Noida"]
     home: LocationIn
     office: LocationIn

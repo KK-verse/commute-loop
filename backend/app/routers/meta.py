@@ -1,4 +1,7 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import update
+from ..models import Notification
 from hashlib import sha256
 
 from fastapi import APIRouter, Depends, Response, Request
@@ -82,3 +85,30 @@ async def revision(request: Request, response: Response, after: str = "", locati
     except TimeoutError:
         pass
     return await run_in_threadpool(fingerprint, db, locations)
+
+
+@router.get("/notifications/pending")
+def pending(user=Depends(current_user), db=Depends(get_db)):
+    rows = db.scalars(select(Notification).where(
+        Notification.user_id == user.id, Notification.delivered.is_(False),
+        Notification.read_at.is_(None), Notification.kind != "trip",
+        Notification.created_at >= datetime.now(timezone.utc) - timedelta(minutes=10))
+        .order_by(Notification.created_at.desc()).limit(20))
+    return [dict(id=n.id, title=n.title, body=n.body, kind=n.kind) for n in rows]
+
+
+@router.post("/notifications/{nid}/delivered")
+def delivered(nid: str, user=Depends(current_user), db=Depends(get_db)):
+    changed = db.execute(update(Notification).where(
+        Notification.user_id == user.id, Notification.id == nid, Notification.read_at.is_(None),
+        Notification.delivered.is_(False)).values(delivered=True)).rowcount
+    db.commit()
+    return {"show": bool(changed)}
+
+
+@router.post("/notifications/{nid}/read")
+def read(nid: str, user=Depends(current_user), db=Depends(get_db)):
+    db.execute(update(Notification).where(Notification.user_id == user.id, Notification.id == nid,
+               Notification.delivered.is_(True)).values(read_at=datetime.now(timezone.utc)))
+    db.commit()
+    return {"ok": True}

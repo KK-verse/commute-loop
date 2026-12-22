@@ -18,8 +18,8 @@ const head = (t, i) => html`<header><h1>${t}</h1>${i ? html`<p>${i}</p>` : ""}</
 const VSTATUS = { pending: ["In review", "orange"], approved: ["Approved", "green"], rejected: ["Needs changes", "red"], suspended: ["Suspended", "red"] };
 const vbadge = (s) => html`<span class="badge ${VSTATUS[s][1]}">${VSTATUS[s][0]}</span>`;
 
-const gate = (d) => d.verification_status === "approved" ? "" : html`<div class="notice ${d.verification_status === "pending" ? "" : "red"}" style="margin-bottom:18px"><div><strong>${d.verification_status === "pending" ? "Your documents are in review." : d.verification_status === "rejected" ? "Your application needs changes." : "Your account is suspended."}</strong>
-  <div>${d.verification_note || "You'll receive ride requests once an admin approves your licence, vehicle papers and insurance."}</div>${d.verification_status !== "suspended" ? html`<a class="link" href="/driver/documents" data-link>Upload or check documents</a>` : ""}</div></div>`;
+const gate = (d) => d.verification_status === "approved" ? "" : html`<div class="notice ${d.verification_status === "pending" ? "" : "red"}" style="margin-bottom:18px"><div><strong>${d.verification_status === "pending" ? "Your details are in review." : d.verification_status === "rejected" ? "Your application needs changes." : "Your account is suspended."}</strong>
+  <div>${d.verification_note || "You'll receive ride requests once an admin approves your licence, vehicle papers and insurance."}</div>${d.verification_status !== "suspended" ? html`<a class="link" href="/driver/documents" data-link>Check review requirements</a>` : ""}</div></div>`;
 
 const assignCard = (a, actions) => html`<div class="card stack" data-a="${a.id}"><div class="row spread wrap"><div><h3>${a.date ? fmtDate(a.date, { weekday: "long", day: "numeric", month: "long" }) : "Date to be set"}</h3><div class="muted">${a.direction === "morning" ? "Morning to the office" : "Evening home"}, ${a.passenger_count} passenger${a.passenger_count === 1 ? "" : "s"}${a.expected_duration_min ? `, about ${a.expected_duration_min} min${a.route_is_simulated ? " (simulated)" : ""}` : ""}</div></div><div class="row">${a.shared ? html`<span class="badge">${stages[a.shared.status]}</span>` : a.is_demo ? simBadge() : ""}<span class="badge ${a.status === "accepted" ? "green" : "orange"}">${a.status === "accepted" ? "Accepted" : "Waiting for you"}</span></div></div>
   <ol class="route">${a.passengers.map((p) => html`<li><span class="dot ${p.order === 1 ? "start" : ""}"></span><div><div class="t">${p.name}</div></div><div class="t">${fmtTime(p.pickup_time)}</div></li>`)}</ol>${a.can_cancel && a.shared ? html`<button class="btn danger" data-cancel="${a.match_group_id}">Cancel Ride</button>` : ""}${actions ? html`<div class="row wrap"><button class="btn" data-r="accept">Accept</button><button class="btn danger" data-r="reject">Decline</button></div>` : ""}</div>`;
@@ -115,7 +115,10 @@ async function route(me,config) {
 
 
 const DOCS = [["licence", "Driving licence"], ["rc", "Vehicle registration certificate"], ["insurance", "Insurance policy"], ["permit", "Commercial permit"], ["id_proof", "ID proof"]];
-async function documents() {
+async function documents(me, config) {
+  if (config.cloud_demo) return {title:"Driver review", html:html`<div class="card stack"><h2>Driver review</h2>
+    <p>For this private prototype the administrator reviews fictional licence and vehicle details. Document uploads are disabled. Never submit personal documents.</p>
+    <a class="link" data-link href="/driver/profile">Check my details</a></div>`};
   const [docs, d] = await Promise.all([api("/driver/documents"), api("/driver/dashboard")]);
   const have = new Set(docs.map((x) => x.doc_type));
   return { title: "Documents", html: html`${head("Documents", "Upload clear photos or PDFs. Files are stored privately and only reviewers can open them.")}${gate(d)}

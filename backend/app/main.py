@@ -16,7 +16,7 @@ from . import config
 from .routers import execution
 from .database import SessionLocal, get_db, init_db
 from .demo import seed_demo, seed_pool, upgrade_demo
-from .models import Role, User
+from .models import Role, User, TesterAccess
 from .routers import admin, analytics, auth, commuter, driver, maps, matches, meta, pools, technology_demo
 from .security import normalise_phone, require_role
 
@@ -31,9 +31,13 @@ def initialize():
             from .demo import POOL_RIDERS
             allowed = [f"+91900000030{i}" for i in range(1, len(POOL_RIDERS)+1)] + ["+919000000401"]
             invalid = ((User.role == Role.admin) & (User.phone != normalise_phone(config.ADMIN_PHONE))) | (
-                (User.role != Role.admin) & (User.is_demo.is_(False) | User.phone.not_in(allowed)))
+                (User.role != Role.admin) & (
+                    (User.is_demo.is_(True) & User.phone.not_in(allowed)) |
+                    (User.is_demo.is_(False) & ~select(TesterAccess.phone).where(
+                        TesterAccess.user_id == User.id, TesterAccess.phone == User.phone,
+                        TesterAccess.role == User.role, TesterAccess.password_hash.is_not(None)).exists())))
             if db.scalar(select(User.id).where(invalid)):
-                raise RuntimeError("Use a dedicated, empty demonstration database.")
+                raise RuntimeError("Use a dedicated staging database with known demo and invited accounts only.")
         else:
             upgrade_demo(db)
         phone = normalise_phone(config.ADMIN_PHONE)

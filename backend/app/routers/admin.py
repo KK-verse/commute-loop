@@ -8,7 +8,7 @@ from .. import config
 from ..pilot import pilot_group, pilot_request, pilot_trip
 from ..database import get_db
 from ..reservations import lock_writes, release
-from ..models import (Notification, CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, RideHold, Role,
+from ..models import (PlanRevision, RecurringPlan, Notification, CommuteRequest, DriverDocument, DriverProfile, MatchGroup, MatchStatus, RequestStatus, RideHold, Role,
                       SafetyIncident, SavedLocation, TripInstance, TripStatus, User, Vehicle, Verification)
 from ..schemas import VerificationDecision
 from ..security import require_role
@@ -134,12 +134,14 @@ def decide(driver_id: str, body: VerificationDecision, admin: User = Depends(adm
 
 @router.get("/commute-requests")
 def commute_requests(_: User = Depends(admin_only), db: Session = Depends(get_db)):
+    # A frozen quote is history of the same submission, not another request.
+    archived = select(RecurringPlan.request_id).join(PlanRevision, PlanRevision.original_plan_id == RecurringPlan.id)
     home_row, office_row = aliased(SavedLocation), aliased(SavedLocation)
     rows = (select(CommuteRequest, User, home_row, office_row)
             .join(User, User.id == CommuteRequest.commuter_id)
             .join(home_row, home_row.id == CommuteRequest.home_location_id)
             .join(office_row, office_row.id == CommuteRequest.office_location_id)
-            .where(pilot_request()))
+            .where(pilot_request(), CommuteRequest.id.not_in(archived)))
     out = []
     for r, u, home, office in db.execute(rows):
         latest = max(r.updated_at, home.updated_at, office.updated_at)
@@ -161,7 +163,7 @@ def cancellations(_: User = Depends(admin_only), db: Session = Depends(get_db)):
                  demo=g.is_demo, passengers=g.capacity_used, reason=r.reason, cancelled_at=r.created_at)
             for r, g, u in db.execute(select(Record, MatchGroup, User)
                 .join(MatchGroup, Record.match_group_id == MatchGroup.id).join(User, User.id == Record.cancelled_by)
-                .where(Record.kind == "driver_cancel").order_by(Record.created_at.desc()))]
+                .where(Record.kind.in_(["driver_cancel", "individual", "recurring", "skip"])).order_by(Record.created_at.desc()))]
 
 
 @router.get("/trips")

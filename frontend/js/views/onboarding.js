@@ -50,7 +50,7 @@ async function driverFlow(root, me, config, onDone, edit) {
       <label class="field"><span class="lbl">Email (optional)</span><input type="email" name="email" value="${s.email}"></label>
       <label class="field"><span class="lbl">City</span><input name="city" value="Noida" readonly></label>`,
       collect: (f, s, soft) => { s.full_name = f.name.value.trim(); s.email = f.email.value.trim(); s.city = f.city.value; if (!soft && s.full_name.length < 2) return "Enter your full name."; } },
-    { title: "Driving licence", sub: "We check your licence before any assignment. Document photos are uploaded next and kept private.",
+    { title: "Driving licence", sub: config.cloud_demo ? "Use fictional details only. Document uploads are disabled for this prototype." : "We check your licence before any assignment.",
       render: (s) => html`<label class="field"><span class="lbl">Licence number</span><input type="text" name="lic" required minlength="6" value="${s.licence_number}" autocapitalize="characters"></label>
         <label class="field"><span class="lbl">Licence expiry date</span><input type="date" name="exp" value="${s.licence_expiry}"></label>`,
       collect: (f, s, soft) => { s.licence_number = f.lic.value.trim(); s.licence_expiry = f.exp.value; if (!soft && s.licence_number.length < 6) return "Enter your licence number."; } },
@@ -75,7 +75,7 @@ async function driverFlow(root, me, config, onDone, edit) {
       collect: (f, s, soft) => { s.areas = $$("input[name=areas]:checked", f).map(c => c.value); s.days = $$("input[name=days]:checked", f).map((c) => +c.value); Object.assign(s, { ms: f.ms.value, me: f.me.value, es: f.es.value, ee: f.ee.value });
         if (soft) return; if (!s.areas.length) return "Add at least one service area."; if (!s.days.length) return "Choose the days you're available."; } },
   ];
-  wizard(root, { title: "Register as a driver", intro: "Tell us about you and your vehicle. You can start receiving assignments once an admin approves your documents.", steps, state: s, edit,
+  wizard(root, { title: "Register as a driver", intro: "An administrator must review your licence and vehicle details before you can receive assignments.", steps, state: s, edit,
     submit: async (s) => {
       await api("/driver/onboarding", { method: "PUT", body: { full_name: s.full_name, email: s.email || null, city: s.city, licence_number: s.licence_number, licence_expiry: s.licence_expiry || null,
         vehicle: { registration_number: s.reg, category: s.category, model: s.model || null, permitted_passenger_capacity: +s.capacity, insurance_provider: s.ins_provider || null, insurance_policy_number: s.ins_policy || null, insurance_expiry: s.ins_expiry || null, permit_number: s.permit || null },

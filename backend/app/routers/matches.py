@@ -107,6 +107,9 @@ def respond(group_id: str, body: Respond, user: User = Depends(require_role(Role
                 raise HTTPException(409, "Review and explicitly accept your revised terms before continuing.")
         verify_hold(db, g)
         part.response = "accepted"
+        if g.driver_id:
+            notify(db, db.get(DriverProfile, g.driver_id).user_id, "Commuter accepted",
+                   f"{user.full_name} · {g.travel_date} {g.direction.value}", "response")
         try_confirm(db, g)
     elif g.engine_version == POOL_VERSION:
         release(db, g, "A rider declined. Your trip is back in matching.")
@@ -119,6 +122,12 @@ def respond(group_id: str, body: Respond, user: User = Depends(require_role(Role
             trip.status, trip.match_group_id = TripStatus.matching, None
         db.delete(part)
         g.capacity_used = max(0, g.capacity_used - 1)
+    if not body.accept and g.driver_id:
+        notify(db, db.get(DriverProfile, g.driver_id).user_id, "Commuter declined",
+               f"{user.full_name} · {g.travel_date} {g.direction.value}", "response")
+    if not body.accept:
+        for uid in db.scalars(select(User.id).where(User.role == Role.admin, User.is_active.is_(True))):
+            notify(db, uid, "Commuter declined", f"{g.travel_date} {g.direction.value} needs a new match.", "rematch")
     db.commit()
     return {"ok": True, "group_status": g.status.value}
 
@@ -145,8 +154,11 @@ def decide(group_id: str, body: Decision, admin: User = Depends(require_role(Rol
         verify_hold(db, g)
         g.status = MatchStatus.approved
         for p in db.scalars(select(MatchParticipant).where(MatchParticipant.match_group_id == g.id)):
-            notify(db, p.commuter_id, "A ride is proposed for you", "Open Home to review the pickup order "
-                   "and times, then accept or decline.", "match")
+            previous = db.scalar(select(MatchGroup.id).join(MatchParticipant).where(
+                MatchParticipant.commuter_id == p.commuter_id, MatchGroup.travel_date == g.travel_date,
+                MatchGroup.direction == g.direction, MatchGroup.status == MatchStatus.cancelled))
+            notify(db, p.commuter_id, "Replacement ride approved" if previous else "Administrator approved your ride",
+                   f"{g.travel_date} {g.direction.value} · Review the fare and accept or decline on Home.", "invitation")
         if assignment and assignment.status == AssignmentStatus.offered:
             notify(db, drv.user_id, "New ride request", "Review the pickup sequence under Ride Requests.", "match")
     else:

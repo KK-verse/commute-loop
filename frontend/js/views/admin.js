@@ -37,9 +37,32 @@ async function overview() {
       <p class="small muted">${cash(d.confirmed.saving)} commuter savings · ${d.confirmed.km.toFixed(2)} vehicle km saved · ${d.confirmed.kg.toFixed(2)} kg CO₂ avoided</p></div>`)}
     <a class="btn ghost" data-link href="/admin/reports">Pilot impact and demo pricing</a></section>
     ${o.demo_mode ? html`<div class="notice" style="margin-bottom:16px"><span>${simBadge("Demo mode")} Demonstration users, routes and fares are labelled as simulated. Counts show how many of each are simulated.</span></div>` : ""}
+    <details class="card" id="access" style="margin-bottom:16px"><summary>Invite a regular tester</summary>
+      <form class="stack"><p>Use fictional data. Issuing a new code replaces the previous invitation for this number.</p>
+        <label class="field">Phone number<input name="phone" type="tel" maxlength="24" required></label>
+        <label class="field">Account type<select name="role"><option value="commuter">Commuter</option><option value="driver">Driver</option></select></label>
+        <button class="btn">Generate invitation</button>
+        <output style="overflow-wrap:anywhere"></output>
+      </form></details>
     <div class="stats">${M.map(([k, l]) => { const m = o.metrics[k]; return html`<div class="stat"><div class="v">${m.total}</div><div class="l">${l}</div>${m.demo ? html`<div class="s">${m.demo} simulated, ${m.real} real</div>` : ""}</div>`; })}</div>
     ${o.open_incidents ? html`<div class="notice red" style="margin-top:16px">${o.open_incidents} safety report${o.open_incidents > 1 ? "s" : ""} open.</div>` : ""}
-    <p class="small muted" style="margin-top:16px">Source tables: ${o.sources.metrics}.</p>` };
+    <p class="small muted" style="margin-top:16px">Source tables: ${o.sources.metrics}.</p>`, mount(host) {
+    const form = host.querySelector("#access form");
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const output = form.querySelector("output");
+      const btn = form.querySelector("button");
+      btn.disabled = true;
+      output.textContent = "";
+      try {
+        const result = await api("/auth/invites",{method:"POST",body:Object.fromEntries(new FormData(form))});
+        output.textContent = "Share privately · one use within 24 hours · " + result.invitation;
+      } catch(err) { output.textContent = err.message; }
+      finally { btn.disabled = false; }
+    };
+    form.oninput = () => { form.querySelector("output").textContent = ""; };
+  }};
+
 }
 
 async function commuters() {
@@ -68,7 +91,7 @@ async function vehicles() {
       const id = b.closest("[data-d]").dataset.d, decision = b.dataset.v;
       let note = null;
       if (decision !== "approved") { note = prompt(decision === "rejected" ? "What should the driver fix? (shown to them)" : "Reason for suspension (shown to the driver)"); if (!note || !note.trim()) return; }
-      else if (!(await confirmDialog({ title: "Approve this driver?", body: "They will be able to receive ride assignments. Confirm you've checked their documents and capacity.", confirmText: "Approve" }))) return;
+      else if (!(await confirmDialog({ title: "Approve this driver?", body: "They will be able to receive ride assignments. Confirm you have checked their licence, vehicle and capacity details.", confirmText: "Approve" }))) return;
       try { await api(`/admin/drivers/${id}/verification`, { method: "POST", body: { decision, note } }); toast(`Driver ${decision}.`); rerender(); } catch (e) { toast(e.message, true); }
     })) };
 }
@@ -77,7 +100,7 @@ let requestScope = "all";
 async function requests() {
   const records = await api("/admin/commute-requests");
   const list = records.filter(r => requestScope==="all" || r.is_demo===(requestScope==="demo"));
-  return { title: "Commute Requests", html: html`${head("Commute Requests", `${list.length} of ${records.length} Noida requests · ${location.host}. Edits update the existing request. All match statuses included.`)}<div class="row wrap" style="margin-bottom:14px"><label>Account scope<select id="request-scope">${[["all","All accounts"],["demo","Demo accounts"],["regular","Regular accounts"]].map(([v,label])=>html`<option value="${v}" ${requestScope===v?"selected":""}>${label}</option>`)}</select></label><button id="refresh-requests" class="btn ghost">Refresh</button></div>${list.length ? table(["Last saved (IST)", "Commuter", "From", "To", "Arrive by", "Return", "Days", "Vehicle", "Extra time", "Status"], list.map((r) => html`<tr><td>${r.updated_at ? new Date(r.updated_at).toLocaleString("en-IN", { timeZone:"Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second:"2-digit" }) : "–"}</td><td><strong>${r.commuter}</strong> ${r.is_demo ? simBadge() : ""}</td><td title="${r.home_address || ""}">${r.home}</td><td title="${r.office_address || ""}">${r.office}</td><td>${fmtTime(r.arrival_deadline)}</td><td>${r.evening ? fmtTime(r.evening) : "–"}</td><td>${dayList(r.days)}</td><td>${r.vehicle}</td><td>${r.max_extra_minutes} min</td><td>${r.status}</td></tr>`)) : nothing("No requests yet", "Check the account scope and make sure the commuter used this same site.")}`,
+  return { title: "Commute Requests", html: html`${head("Commute Requests", `${list.length} of ${records.length} Noida requests · ${location.host}. Closed schedules are retained for history. All match statuses included.`)}<div class="row wrap" style="margin-bottom:14px"><label>Account scope<select id="request-scope">${[["all","All accounts"],["demo","Demo accounts"],["regular","Regular accounts"]].map(([v,label])=>html`<option value="${v}" ${requestScope===v?"selected":""}>${label}</option>`)}</select></label><button id="refresh-requests" class="btn ghost">Refresh</button></div>${list.length ? table(["Last saved (IST)", "Commuter", "From", "To", "Arrive by", "Return", "Days", "Vehicle", "Extra time", "Status"], list.map((r) => html`<tr><td>${r.updated_at ? new Date(r.updated_at).toLocaleString("en-IN", { timeZone:"Asia/Kolkata", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second:"2-digit" }) : "–"}</td><td><strong>${r.commuter}</strong> ${r.is_demo ? simBadge() : ""}</td><td title="${r.home_address || ""}">${r.home}</td><td title="${r.office_address || ""}">${r.office}</td><td>${fmtTime(r.arrival_deadline)}</td><td>${r.evening ? fmtTime(r.evening) : "–"}</td><td>${dayList(r.days)}</td><td>${r.vehicle}</td><td>${r.max_extra_minutes} min</td><td>${r.status}</td></tr>`)) : nothing("No requests yet", "Check the account scope and make sure the commuter used this same site.")}`,
     mount(host,rerender){ $("#request-scope",host).onchange=e=>{requestScope=e.target.value;rerender();}; $("#refresh-requests",host).onclick=rerender; }
   };
 }
@@ -111,10 +134,10 @@ async function trips() {
 
 const reassignment = async () => {
   const rows = await api("/admin/driver-cancellations");
-  return {title:"Reassignment",html:html`${head("Reassignment","Driver cancellation history. Released trips return to matching and need fresh approvals.")}
+  return {title:"Reassignment",html:html`${head("Reassignment","Driver and commuter cancellation history. Released trips return to matching and need fresh approvals.")}
     <div class="stack">${rows.length ? rows.map(r=>html`<article class="card">
       <h3>${fmtDate(r.day)} / ${r.direction} / ${r.demo?"Demo":"Regular"}</h3>
-      <p>${r.driver} cancelled for ${r.passengers} passengers. Reason: ${r.reason}</p>
+      <p>${r.driver} cancelled a ride with ${r.passengers} passengers. Reason: ${r.reason}</p>
       <small>${new Date(r.cancelled_at).toLocaleString()} / Ride ${r.group}</small>
       </article>`) : nothing("No driver cancellations","Cancelled rides will appear here.")}</div>`};
 };

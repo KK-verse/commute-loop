@@ -125,7 +125,7 @@ export function confirmDialog({ title, body, confirmText = "Confirm", danger = f
     const back = document.createElement("div");
     back.className = "sheet-back";
     back.style.alignItems = "center"; back.style.justifyContent = "center";
-    back.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="dlg-t" style="max-width:420px;width:calc(100% - 32px)">
+    back.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="dlg-t" style="max-width:420px;width:calc(100% - 32px);max-height:85dvh;overflow:auto">
       <h3 id="dlg-t">${esc(title)}</h3><p class="muted" style="margin:8px 0 20px">${esc(body)}</p>
       ${reason ? '<label>Reason for administrator<input maxlength="250" required value="Driver unavailable" /></label>' : ""}
       <div class="row" style="justify-content:flex-end"><button class="btn ghost sm" data-r="0">Keep it</button>

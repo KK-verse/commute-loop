@@ -41,7 +41,7 @@ export async function api(path, { method = "GET", body, form, signal } = {}) {
     if (Array.isArray(msg)) msg = msg.map((e) => `${(e.loc || []).slice(1).join(" ")}: ${e.msg}`).join("; ");
     throw new ApiError(msg, res.status, data);
   }
-  if (method !== "GET" && !path.startsWith("/auth/") && !path.startsWith("/maps/") && !path.endsWith("/search"))
+  if (method !== "GET" && !path.startsWith("/notifications/") && !path.startsWith("/auth/") && !path.startsWith("/maps/") && !path.endsWith("/search"))
     updates?.postMessage("changed");
   return data;
 }

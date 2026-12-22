@@ -69,11 +69,11 @@ def release(db, group, reason):
     _release_assignment(db, group, assignment, reason)
 
 
-def _release_assignment(db, group, assignment, message, *, driver_cancel=False):
+def _release_assignment(db, group, assignment, message, *, driver_cancel=False, withdrawn=None):
     group.status = MatchStatus.cancelled
     assignment.status = AssignmentStatus.cancelled
     db.execute(delete(RideHold).where(RideHold.match_group_id == group.id))
-    release_group_trips(db, group, message, driver_cancel=driver_cancel)
+    release_group_trips(db, group, message, driver_cancel=driver_cancel, withdrawn=withdrawn)
 
 
 def cancel_ride(db, group, driver, reason, run=None):

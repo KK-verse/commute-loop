@@ -165,6 +165,20 @@ def terminate(db, g, run, reason=None, *, rematch=False):
         notify(db,t.commuter_id,"Ride "+run.phase,"Open Live trips for your final passenger status.", "trip")
 
 
+def simulation_allowed(db, g):
+    if not config.ALLOW_SIMULATION:
+        return False
+    if g.is_demo:
+        return True
+    # The private staging sandbox can simulate an all-invited, regular group.
+    if not config.CLOUD_DEMO:
+        return False
+    from ..models import TesterAccess
+    ids = set(db.scalars(select(MatchParticipant.commuter_id).where(MatchParticipant.match_group_id == g.id)))
+    ids.add(db.get(DriverProfile, g.driver_id).user_id)
+    return ids == set(db.scalars(select(TesterAccess.user_id).where(TesterAccess.user_id.in_(ids))))
+
+
 def begin(db, g, rows, cmd):
     check(cmd.action in ("ready","cancel") and cmd.version == 0)
     validate(db,g,rows)
@@ -174,7 +188,7 @@ def begin(db, g, rows, cmd):
         if config.CLOUD_DEMO and mode != "simulation":
             raise HTTPException(403, "The hosted demonstration supports simulation only.")
         if mode == "simulation":
-            check(g.is_demo and config.ALLOW_SIMULATION, "Simulation needs a sandbox and demo accounts.")
+            check(simulation_allowed(db, g), "Simulation requires an eligible sandbox group.")
         else:
             check(g.travel_date == today_ist(), "GPS trips can only start on their scheduled date.")
         participants = {t.commuter_id for t in rows.values()}
@@ -334,4 +348,4 @@ def detail(gid:str, response:Response, demo:bool=False, user=Depends(current_use
     slot = shared_dto(db,g)
     now = time()
     return details(db,g,run,user,rows,s,slot,now,targets(slot),progress(s,slot,now),
-                   g.is_demo and config.ALLOW_SIMULATION)
+                   simulation_allowed(db, g))

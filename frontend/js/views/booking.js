@@ -350,7 +350,7 @@ function mountBooking(host, config, pilot, profile, go) {
     const home = payload(selected[pickup]);
     if (pin) Object.assign(home, { pickup_latitude: pin[0], pickup_longitude: pin[1], accuracy_m: accuracy });
     const { full_name, company_name, preferred_vehicle, max_extra_minutes, prefers_fixed_group, accepts_alternative_matches } = profile;
-    requestBody = { full_name, company_name, city: "Noida", home, office: payload(selected[office]),
+    requestBody = { preserve_bookings:true, expected_request:profile.request_id ?? null, expected_update:profile.request_update ?? null, full_name, company_name, city: "Noida", home, office: payload(selected[office]),
       preferred_vehicle, max_extra_minutes, prefers_fixed_group, accepts_alternative_matches,
       arrival_time: form.arrival.value, departure_time: form.departure.value, working_days: days };
     find(".book-summary").innerHTML = html`
@@ -358,7 +358,8 @@ function mountBooking(host, config, pilot, profile, go) {
       <p class="Corporate">${selected[office].name} · Sector ${selected[office].sector}</p>
       <p>${selected[office].note}</p>
       <p>Arrive by ${fmtTime(form.arrival.value)} · Leave at ${fmtTime(form.departure.value)} IST</p>
-      <p>${dayList(days)}</p>`.s;
+      <p>${dayList(days)}</p>
+      ${profile.request_id ? html`<p>Only unassigned trips change. Proposed and confirmed rides keep their original dates, stops and fares. Cancel those rides separately in My Commute to change them.</p>` : ""}`.s;
     find("dialog [role=alert]").textContent = "";
     dialog.showModal();
   };

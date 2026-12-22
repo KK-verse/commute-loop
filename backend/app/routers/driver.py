@@ -169,7 +169,8 @@ def _assignment_dto(db: Session, a: DriverAssignment) -> dict:
 def dashboard(user: User = Depends(driver_only), db: Session = Depends(get_db)):
     p = _profile(user)
     veh = db.scalar(select(Vehicle).where(Vehicle.driver_id == p.id))
-    approved = p.city == "Noida" and p.verification_status == Verification.approved
+    approved = bool(p.city == "Noida" and p.verification_status == Verification.approved
+                    and veh and veh.is_active and veh.eligibility_status == Verification.approved)
     out = {"today_ist": str(today_ist()), "days": p.available_days or [], "demo": user.is_demo,
            "onboarding_complete": user.onboarding_complete, "verification_status": p.verification_status.value,
            "verification_note": p.verification_note, "can_receive_assignments": approved,
@@ -227,6 +228,10 @@ def respond(assignment_id: str, decision: str, user: User = Depends(driver_only)
     a = db.scalar(select(DriverAssignment).where(pilot_assignment(), DriverAssignment.id == assignment_id))
     if not a or a.driver_id != p.id:
         raise HTTPException(404, "Assignment not found.")
+    vehicle = db.get(Vehicle, db.get(MatchGroup, a.match_group_id).vehicle_id)
+    if decision == "accept" and (not vehicle or vehicle.driver_id != p.id or not vehicle.is_active
+                                 or vehicle.eligibility_status != Verification.approved):
+        raise HTTPException(403, "An approved vehicle is required.")
     if a.status != AssignmentStatus.offered:
         raise HTTPException(409, "This assignment has already been answered.")
     a.status = AssignmentStatus.accepted if decision == "accept" else AssignmentStatus.rejected

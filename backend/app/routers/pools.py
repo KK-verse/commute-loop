@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import config, pool_roads
 from ..database import get_db
 from ..fares import current as prices, quote
-from ..models import FareCalculation
+from ..models import FareCalculation, PlanRevision
 from decimal import Decimal
 from ..models import (AssignmentStatus, CommuteRequest, Direction, DismissedGroup, DriverAssignment,
                       MatchGroup, MatchParticipant, MatchStatus, RecurringPlan, RequestStatus, RideHold,
@@ -22,7 +22,7 @@ from ..pooling import Rider, Shift
 from ..reservations import IST, lock_writes, release, shared_dto
 from ..routing import limit
 from ..security import require_role
-from ..services import GENERATION_HORIZON_DAYS, today_ist
+from ..services import GENERATION_HORIZON_DAYS, today_ist, notify
 
 router = APIRouter(prefix="/api/driver/groups", tags=["shared rides"])
 driver_only = require_role(Role.driver)
@@ -100,6 +100,13 @@ def collect(db, user, data, diagnostics=None, *, held=None):
                    TripInstance.direction == data.direction, TripInstance.match_group_id.is_not(None))
     if held:
         reserved = reserved.where(TripInstance.match_group_id != held)
+    eligible = RecurringPlan.is_active.is_(True) & (CommuteRequest.status == RequestStatus.active)
+    if held:
+        # Recheck the original inputs only for a reservation explicitly carried into an active edit.
+        retained = (select(PlanRevision.original_plan_id)
+                    .join(RecurringPlan, RecurringPlan.id == PlanRevision.current_plan_id)
+                    .where(RecurringPlan.is_active.is_(True)))
+        eligible |= ((CommuteRequest.status == RequestStatus.closed) & TripInstance.plan_id.in_(retained))
     query = (select(TripInstance, RecurringPlan, CommuteRequest, User)
              .join(RecurringPlan, RecurringPlan.id == TripInstance.plan_id)
              .join(CommuteRequest, CommuteRequest.id == RecurringPlan.request_id)
@@ -107,10 +114,10 @@ def collect(db, user, data, diagnostics=None, *, held=None):
              .where(pilot_trip(), TripInstance.travel_date == day, TripInstance.direction == data.direction,
                     TripInstance.status == (TripStatus.proposed if held else TripStatus.matching),
                     TripInstance.match_group_id == held,
-                    TripInstance.commuter_id.not_in(reserved), RecurringPlan.is_active.is_(True),
+                    TripInstance.commuter_id.not_in(reserved), eligible,
                     RecurringPlan.direction == data.direction, RecurringPlan.start_date <= day,
                     RecurringPlan.commuter_id == User.id, CommuteRequest.commuter_id == User.id,
-                    CommuteRequest.status == RequestStatus.active, User.is_active.is_(True),
+                    User.is_active.is_(True),
                     User.role == Role.commuter, TripInstance.is_demo == user.is_demo,
                     User.is_demo == user.is_demo, CommuteRequest.is_demo == user.is_demo)
              .order_by(TripInstance.target_time, User.full_name, User.id))
@@ -298,6 +305,11 @@ def reserve(db, user, data, option, selected, vehicle):
         db.add(MatchParticipant(match_group_id=group.id, commuter_id=rider.uid, request_id=rider.request,
                                 pickup_order=i, est_pickup_time=time.fromisoformat(info["pickup"]),
                                 est_arrival_time=time.fromisoformat(info["arrival"]), detour_minutes=info["extra_s"]/60))
+        notify(db, rider.uid, "Driver proposed a shared ride",
+               f"{data.day} {data.direction.value} · Awaiting administrator approval.", "proposal")
+    for uid in db.scalars(select(User.id).where(User.role == Role.admin, User.is_active.is_(True))):
+        notify(db, uid, "Group awaiting approval",
+               f"{data.day} {data.direction.value} · {len(selected)} passengers · {'Demo' if user.is_demo else 'Regular'}", "proposal")
     return group
 
 

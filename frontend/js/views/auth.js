@@ -4,27 +4,49 @@ import { $, html, icon, logo, raw } from "../ui.js";
 const art = raw(`<svg class="bgmap" viewBox="0 0 520 300" aria-hidden="true"><path d="M20 40 C 120 60, 160 130, 240 160 S 400 230, 500 250" fill="none" stroke="#2e9e63" stroke-width="6" stroke-linecap="round"/><path d="M20 250 C 120 230, 180 200, 240 160" fill="none" stroke="#e8762b" stroke-width="4" stroke-dasharray="2 12" stroke-linecap="round"/><g fill="#fff"><circle cx="20" cy="40" r="10"/><circle cx="20" cy="250" r="10"/><circle cx="240" cy="160" r="10"/></g><rect x="486" y="236" width="28" height="28" rx="8" fill="#fff"/></svg>`);
 
 export function authView(root, mode, config, onDone) {
-  if (config.cloud_demo) {
-    root.innerHTML = html`<main class="auth-form" id="main"><form id="invite" class="box stack">
-      ${logo()}<h1>Private demonstration</h1>
-      <p>Use only fictional information. Accounts and simulated journeys are shared with invited testers.</p>
-      <label class="field">Demo account<select name="account">
-        ${["Aarav","Diya","Ishaan","Kavya","Meera","Rohan","driver","admin"].map(x => html`<option value="${x}">${x}</option>`)}
-      </select></label>
-      <label class="field">Invitation key<input name="key" type="password" required maxlength="256" autocomplete="off"></label>
-      <button class="btn block">Sign in</button><p role="alert"></p>
-    </form></main>`.s;
-    const form = $("#invite", root);
-    form.onsubmit = async e => {
+  if (config.cloud_demo || !config.otp_test_mode) {
+    const register = mode === "register";
+    root.innerHTML = html`<main class="auth-form" id="main"><div class="box stack">
+      ${logo()}<h1>${register ? "Create Account" : "Sign in"}</h1>
+      <p class="small">Invitation-only prototype · Use fictional details. Phone numbers are identifiers only. No SMS verification.</p>
+      <form id="regular" class="stack">
+        ${register ? html`<label class="field">Account type<select name="role">
+          <option value="commuter">Commuter</option><option value="driver" ${new URLSearchParams(location.search).get("role")==="driver"?"selected":""}>Driver</option></select></label>
+          <label class="field">Full name<input name="full_name" required minlength="2" maxlength="120"></label>
+          <label class="field">Single-use invitation<input type="password" name="invitation" autocomplete="off" required maxlength="96"></label>
+          <small>Ask your administrator for an invitation. Drivers and vehicles require a separate review.</small>` : ""}
+        <label class="field">Phone number<input name="phone" type="tel" required autocomplete="username" maxlength="24"></label>
+        <label class="field">Password (12+ characters)<input name="password" type="password" required minlength="12" maxlength="128" autocomplete="${register?"new":"current"}-password"></label>
+        <button class="btn block">${register?"Create Account":"Sign in"}</button><p role="alert"></p>
+      </form>
+      <a class="link" data-link href="${register?"/login":"/register"}">${register?"Already registered? Sign in":"Create Account"}</a>
+      ${config.cloud_demo && !register ? html`<details><summary>Demo accounts & administrator login</summary>
+        <form id="invite" class="stack">
+          <label class="field">Demo account<select name="account">
+            ${["Aarav","Diya","Ishaan","Kavya","Meera","Rohan","driver","admin"].map(x => html`<option value="${x}">${x==="admin"?"Administrator":x==="driver"?"Nikhil · Driver":x}</option>`)}
+          </select></label>
+          <label class="field">Invitation key<input name="key" type="password" required maxlength="256" autocomplete="off"></label>
+          <button class="btn block">Sign in with key</button><p role="alert"></p>
+        </form></details>` : ""}
+    </div></main>`.s;
+    let busy = false;
+    for (const form of root.querySelectorAll("form")) form.onsubmit = async e => {
       e.preventDefault();
+      if (busy) return;
+      busy = true;
       const body = Object.fromEntries(new FormData(form));
-      form.elements.key.value = "";
+      const action = form.id==="invite" ? "invitation" : register ? "redeem" : "password";
+      form.querySelector("button").disabled = true;
       try {
-        const r = await api("/auth/invitation", { method:"POST", body });
+        const r = await api("/auth/"+action, {method:"POST", body});
+        if (!form.isConnected) return;
         session.set(r.token,r.user);
         onDone(r.user);
       } catch (err) {
         form.querySelector("[role=alert]").textContent = err.message;
+      } finally {
+        busy = false;
+        form.querySelector("button").disabled = false;
       }
     };
     return;

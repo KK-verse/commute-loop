@@ -1,6 +1,6 @@
 """CommuteLoop data model.
 
-All 21 tables required by the master prompt, plus two auth support tables (otp_codes, auth_sessions).
+Includes account access, schedule revisions, booking history and journey execution.
 Coordinates are stored as plain latitude/longitude columns so the schema is portable; on PostgreSQL,
 db/postgis_extras.sql adds generated PostGIS `geography(Point,4326)` columns and GiST indexes on top.
 """
@@ -498,3 +498,22 @@ class RideExecution(Base, Stamped):
     version: Mapped[int] = mapped_column(Integer)
     state: Mapped[dict] = mapped_column(JSON)
     fix: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class TesterAccess(Base):
+    """An admin-issued grant becomes a regular login only after redemption."""
+    __tablename__ = "tester_access"
+    phone: Mapped[str] = mapped_column(String(16), primary_key=True)
+    role: Mapped[Role] = mapped_column(_enum(Role))
+    issuer: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    invitation_hash: Mapped[str | None] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(128))
+
+
+class PlanRevision(Base):
+    """Original plans preserve committed terms. Each maps to the latest version of that direction."""
+    __tablename__ = "plan_revisions"
+    original_plan_id: Mapped[str] = mapped_column(ForeignKey("recurring_plans.id"), primary_key=True)
+    current_plan_id: Mapped[str] = mapped_column(ForeignKey("recurring_plans.id"), index=True)

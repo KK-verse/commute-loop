@@ -1,3 +1,4 @@
+import { alerts } from "./alerts.js";
 import { api, session, setUnauthorizedHandler, updates } from "./api.js";
 import { $, html, icon, logo, toast } from "./ui.js";
 import { landing, mountLanding } from "./views/landing.js";
@@ -87,11 +88,11 @@ function match(table, path) {
 }
 
 const livePages = new Set(["/app/fares","/driver/earnings","/admin/reports","/driver","/driver/trips","/driver/route","/driver/requests",
-  "/admin","/admin/reassignment","/admin/requests","/admin/matches","/admin/trips","/admin/drivers","/admin/commuters",
+  "/admin","/admin/vehicles","/admin/reassignment","/admin/requests","/admin/matches","/admin/trips","/admin/drivers","/admin/commuters",
   "/app","/app/match","/app/trips"]);
 function watchPage(initial, generation) {
   let timer, controller;
-  const blocked = () => document.hidden || document.querySelector('[role="dialog"],.group-finder[inert],details[open] #rates');
+  const blocked = () => document.hidden || document.querySelector('[role="dialog"],.group-finder[inert],details[open] #rates,#access[open]');
   async function check() {
     clearTimeout(timer);
     controller?.abort();
@@ -104,6 +105,7 @@ function watchPage(initial, generation) {
       const next = await api("/revision?after="+(initial || ""), {signal});
       if (signal.aborted || generation !== renderToken || next === initial || blocked()) return;
       initial = next;
+      alerts(session.user,location.pathname);
       const finder = document.querySelector(".group-finder");
       if (finder) finder.dispatchEvent(new Event("recheck"));
       else render();
@@ -136,6 +138,7 @@ async function render(retry=0) {
   const my = ++renderToken;
   const path = location.pathname.replace(/\/+$/, "") || "/";
   const user = session.user;
+  alerts(user, path);
   window.scrollTo(0, 0);
 
   if (path === "/map") {
